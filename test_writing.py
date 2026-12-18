@@ -23,6 +23,16 @@ class WritingTest(unittest.TestCase):
         with app.db() as c:
             return list(c.execute("SELECT * FROM chapters ORDER BY number"))
 
+    def test_upgrade(self):
+        with app.db() as c:
+            c.execute("INSERT INTO chapters(book_id,number,title,body) VALUES(1,1,'标题','原稿')")
+            c.execute("ALTER TABLE chapters DROP COLUMN revision")
+            c.execute("ALTER TABLE chapters DROP COLUMN ai_review")
+        app.init()
+        app.init()
+        row = self.chapters()[0]
+        self.assertEqual((row["body"], row["revision"], row["ai_review"]), ("原稿", 1, ""))
+
     @patch("app.ask")
     def test_continue(self, ask):
         ask.side_effect = ["初遇\n雨中相逢", "重逢\n再次相逢", RuntimeError()]

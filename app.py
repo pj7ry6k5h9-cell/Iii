@@ -17,11 +17,18 @@ def init():
         CREATE TABLE IF NOT EXISTS chapters(id INTEGER PRIMARY KEY, book_id INTEGER NOT NULL, number INTEGER NOT NULL,
             title TEXT NOT NULL, body TEXT DEFAULT '', status TEXT DEFAULT 'draft', review TEXT DEFAULT '',
             UNIQUE(book_id, number));
+        CREATE TABLE IF NOT EXISTS chapter_history(
+            chapter_id INTEGER NOT NULL, revision INTEGER NOT NULL,
+            title TEXT NOT NULL, body TEXT, review TEXT, ai_review TEXT,
+            saved_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(chapter_id, revision));
         CREATE TABLE IF NOT EXISTS metrics(id INTEGER PRIMARY KEY, book_id INTEGER NOT NULL, day TEXT NOT NULL,
             reads INTEGER DEFAULT 0, followers INTEGER DEFAULT 0, revenue REAL DEFAULT 0, source TEXT DEFAULT 'manual');
         """)
 
-        if "ai_review" not in [row["name"] for row in c.execute("PRAGMA table_info(chapters)")]:
+        columns = {row["name"] for row in c.execute("PRAGMA table_info(chapters)")}
+        if "revision" not in columns:
+            c.execute("ALTER TABLE chapters ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+        if "ai_review" not in columns:
             c.execute("ALTER TABLE chapters ADD COLUMN ai_review TEXT DEFAULT ''")
 
 
@@ -204,6 +211,18 @@ class App(BaseHTTPRequestHandler):
                     if not title:
                         raise ValueError("请输入书名")
                     c.execute("INSERT INTO books(title,genre) VALUES(?,?)", (title, str(data.get("genre", ""))))
+                elif path == "/api/outline":
+                    outline = str(data["outline"])
+                    if len(outline) > 12000:
+                        raise ValueError("大纲最多 12000 字符")
+                    updated = c.execute("UPDATE books SET outline=? WHERE id=? AND outline=?",
+                                        (outline, int(data["id"]), data["previous"]))
+                    if not updated.rowcount:
+                        raise ValueError("作品不存在或大纲已变更，请重新打开核对")
+                elif path == "/api/history":
+                    rows = c.execute("""SELECT * FROM chapter_history
+                        WHERE chapter_id=? ORDER BY revision DESC""", (int(data["id"]),))
+                    return self.reply({"versions": [dict(row) for row in rows]})
                 elif path == "/api/chapters":
                     book_id, number = int(data["book_id"]), int(data["number"])
                     if number < 1:
@@ -211,14 +230,22 @@ class App(BaseHTTPRequestHandler):
                     if not c.execute("SELECT id FROM books WHERE id=?", (book_id,)).fetchone():
                         raise ValueError("作品不存在")
                     c.execute("BEGIN IMMEDIATE")
-                    existing = c.execute("SELECT id,status FROM chapters WHERE book_id=? AND number=?", (book_id, number)).fetchone()
+                    existing = c.execute("SELECT id,status,revision FROM chapters WHERE book_id=? AND number=?", (book_id, number)).fetchone()
                     if existing and (existing["status"] in ("published","uploaded") or data.get("replace") is not True):
                         raise ValueError("已有章节受到保护；已上传或发布章节不能覆盖，其他章节需明确确认替换")
+                    if existing:
+                        if data.get("revision") != existing["revision"]:
+                            raise ValueError("已有更新版本，请先核对最新正文，当前编辑未写入")
+                        c.execute("""INSERT INTO chapter_history
+                            (chapter_id,revision,title,body,review,ai_review)
+                            SELECT id,revision,title,body,review,ai_review FROM chapters WHERE id=?""",
+                            (existing["id"],))
                     c.execute("""INSERT INTO chapters(book_id,number,title,body) VALUES(?,?,?,?)
-                        ON CONFLICT(book_id,number) DO UPDATE SET title=excluded.title,body=excluded.body,status='draft',review='',ai_review=''""",
+                        ON CONFLICT(book_id,number) DO UPDATE SET revision=revision+1,title=excluded.title,body=excluded.body,status='draft',review='',ai_review=''""",
                         (book_id, number, str(data.get("title", "未命名")), str(data.get("body", ""))))
                 elif path == "/api/review":
                     cid = int(data["id"])
+                    c.execute("BEGIN IMMEDIATE")
                     chapter = c.execute("SELECT body FROM chapters WHERE id=?", (cid,)).fetchone()
                     if not chapter:
                         raise ValueError("章节不存在")
@@ -239,7 +266,12 @@ class App(BaseHTTPRequestHandler):
                         raise ValueError("未知状态")
                     if status in ("uploaded", "published") and data.get("confirmed") is not True:
                         raise ValueError("请先确认后台实际上传或发布")
-                    c.execute("UPDATE chapters SET status=? WHERE id=?", (status, int(data["id"])))
+                    updated = c.execute("""UPDATE chapters SET status=? WHERE id=?
+                        AND (status NOT IN ('uploaded','published') OR status=?
+                             OR (status='uploaded' AND ?='published'))""",
+                        (status, int(data["id"]), status, status))
+                    if not updated.rowcount:
+                        raise ValueError("章节不存在或已上传、已发布，无法回退状态")
                 elif path == "/api/metrics":
                     book_id = int(data["book_id"])
                     day = str(data["day"])

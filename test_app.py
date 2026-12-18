@@ -44,6 +44,36 @@ class NovelOSSmokeTest(unittest.TestCase):
         except urllib.error.HTTPError as err:
             return err.code, json.loads(err.read())
 
+    def test_version_and_outline_conflicts(self):
+        def post(path, **data):
+            return self.request("POST", "/api/" + path, data)
+
+        def latest(table):
+            return self.request("GET", "/api/state")[1][table][0]
+
+        post("books", title="历史测试")
+        book = latest("books")["id"]
+        self.assertEqual(post("outline", id=book, previous="", outline="主线")[0], 200)
+        self.assertEqual(post("outline", id=book, previous="", outline="冲突")[0], 400)
+        self.assertEqual(latest("books")["outline"], "主线")
+        chapter = dict(book_id=book, number=1, title="开篇")
+        post("chapters", **chapter, body="初稿")
+        cid = latest("chapters")["id"]
+        post("review", id=cid)
+        chapter.update(replace=True, revision=1)
+        self.assertEqual(post("chapters", **chapter, body="二稿")[0], 200)
+        self.assertEqual(post("chapters", **chapter, body="过期")[0], 400)
+        self.assertEqual(latest("chapters")["body"], "二稿")
+        versions = post("history", id=cid)[1]["versions"]
+        self.assertEqual([v["body"] for v in versions], ["初稿"])
+        self.assertTrue(versions[0]["review"])
+        post("status", id=cid, status="uploaded", confirmed=True)
+        self.assertEqual(post("status", id=cid, status="queued")[0], 400)
+        self.assertEqual(post("status", id=cid, status="published", confirmed=True)[0], 200)
+        self.assertEqual(post("status", id=cid, status="draft")[0], 400)
+        chapter.update(revision=2)
+        self.assertEqual(post("chapters", **chapter, body="非法覆盖")[0], 400)
+
     def test_health(self):
         self.assertTrue(self.request("GET","/api/health")[1]["ok"])
 
