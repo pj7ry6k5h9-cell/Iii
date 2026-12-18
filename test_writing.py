@@ -8,6 +8,47 @@ import app
 
 
 class WritingTest(unittest.TestCase):
+    @patch.dict(app.os.environ, {"NOVELOS_API_KEY":"dummy-only", "NOVELOS_MODEL":"writer",
+                                 "NOVELOS_MODELS":"editor,writer"})
+    @patch("app.urllib.request.build_opener")
+    def test_model_and_limit(self, opener):
+        settings = dict(book_id=1, first=1, count=1, threshold=80, prompt="", rate="0.125",
+                        budget="0.25", writer="writer", reviewer="editor")
+        for change in [dict(writer="unknown"), dict(rate="0"), dict(budget="-1")]:
+            with self.assertRaises(ValueError), app.db() as c:
+                app.create_task(c, {**settings, **change})
+        with app.db() as c:
+            app.create_task(c, settings)
+        client = opener.return_value.open
+        response = client.return_value.__enter__.return_value
+        response.read.side_effect = [app.json.dumps({"choices":[{"message":{"content":text}}]})
+                                     for text in ["标题\n正文","评分：90/100\n建议","评分：85/100\n建议"]]
+        self.step()
+        self.step()
+        with self.assertRaises(app.TaskLimit):
+            self.step()
+        self.assertEqual(client.call_count, 2)
+        self.assertEqual(self.task()["calls"], 2)
+        self.assertEqual([app.json.loads(call.args[0].data)["model"] for call in client.call_args_list],
+                         ["writer","editor"])
+        with app.db() as c:
+            app.increase_budget(c, dict(id=1, version=self.task()["version"], budget="0.375", confirmed=True))
+        self.step()
+        self.assertEqual(self.task()["calls"], 3)
+        self.assertEqual(app.model_name(), "writer")
+
+    @patch("app.ask")
+    def test_audit_read_only(self, ask):
+        self.seed_chapter()
+        ask.return_value = '{"report":"待核实","facts":"第2章开门"}'
+        data = dict(id=1, revision=1, facts="第1章上锁")
+        self.assertEqual(app.audit_chapter(data)["report"], "待核实")
+        self.assertIn("第1章上锁", ask.call_args.args[0])
+        with self.assertRaises(ValueError):
+            app.audit_chapter(dict(data, revision=3))
+        self.assertEqual(self.chapters()[0]["body"], "开门")
+        self.assertFalse(self.chapters()[0]["ai_review"])
+
     def test_snapshot_restore(self):
         self.seed_chapter()
         backup = app.backup_database()
@@ -204,6 +245,13 @@ class WritingTest(unittest.TestCase):
                              ["generate", "choose", "generate"])
         self.assertEqual(self.chapters()[0]["book_id"], 2)
 
+    @patch.dict(app.os.environ, {"NOVELOS_API_KEY":"dummy-only", "NOVELOS_MODEL":"dummy-only",
+                                 "NOVELOS_MODELS":"editor,writer,dummy-only"})
+    def test_safe_models(self):
+        self.assertEqual(app.allowed_models(), ["editor", "writer"])
+        with self.assertRaises(ValueError):
+            app.model_name()
+
     def task(self):
         with app.db() as c:
             return dict(c.execute("SELECT * FROM tasks").fetchone())
@@ -308,7 +356,7 @@ class WritingTest(unittest.TestCase):
         ask.side_effect = [f"评分：{n}/100\n建议" for n in range(80, 85)] + ["修订后正文"]
         app.review_five(1)
         self.assertEqual(app.suggest(source, revise=True)["body"], "修订后正文")
-        self.assertIn("五轮均分：82.0/100", ask.call_args.args[0])
+        self.assertIn("五轮均分：82.0/100 · 评级 B", ask.call_args.args[0])
         self.assertEqual(self.chapters()[0]["body"], "开门")
 
     @patch("app.ask")

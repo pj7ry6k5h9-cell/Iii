@@ -53,7 +53,11 @@ button{min-height:44px;margin:3px;padding:8px}
 <hr><h3>创作任务中心</h3>
 <p class="muted">关闭页面后仍会运行，请保持本地服务开启。按加入顺序执行，同一作品限一个后台任务。逐章生成并审稿，均分低于分数线时生成修订稿。缺分时直接提取记忆。确认后点继续。</p>
 <div class="grid"><label>修稿分数线（0–100）<input id="threshold" type="number" min="0" max="100" value="80"></label>
-<label>估算单次费用（元，可选）<input id="rate" type="number" min="0" step="any" oninput="renderTasks()"></label></div>
+<label>估算单次费用（元，可选）<input id="rate" type="number" min="0" step="0.0001"></label>
+<label>本任务估算预算（元，留空不限）<input id="budget" type="number" min="0" step="0.0001"></label>
+<label>写作、修稿与记忆<select id="writer"></select></label>
+<label>五轮审稿<select id="reviewer"></select></label></div>
+<p class="muted">同一接口下选择模型。按单次估价限制本任务请求数，失败也计数。实际账单可能超出估算。</p>
 <button onclick="createTask()">创建创作任务</button>
 <button id="pauseTask" hidden onclick="controlTask(queue.running,'pause')">本步后暂停</button>
 <p id="taskStatus" role="status"></p><div id="tasks"></div>
@@ -90,6 +94,15 @@ button{min-height:44px;margin:3px;padding:8px}
 <div id="suggestions"></div>
 <button id="applyProposal" hidden></button>
 <button onclick="el('proposal').close()">关闭</button>
+</dialog>
+<dialog id="audit">
+<h2 id="auditTitle"></h2><pre id="localAudit"></pre>
+<p>逐章检查剧情矛盾，每章调用一次默认模型。报告仅留在当前窗口，请在关闭前下载。前文事实会压缩，需人工核对。</p>
+<button id="startAudit" onclick="runAudit()">开始 / 继续 AI 检查</button>
+<button id="stopAudit" disabled onclick="auditStop=true">本章后暂停</button>
+<button onclick="downloadAudit()">下载报告</button>
+<button onclick="el('audit').close()">关闭</button>
+<p id="auditStatus" role="status"></p><pre id="auditReport"></pre>
 </dialog>
 <dialog id="cast">
 <h2 id="castName"></h2>
@@ -179,8 +192,8 @@ let state={books:[],chapters:[],metrics:[]};const el=id=>document.getElementById
 async function api(path,data){const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const v=await r.json();if(!r.ok)throw Error(v.error||'请求失败');return v}
 async function run(fn){try{await fn();await load()}catch(e){alert(e.message)}}
 async function load(){const r=await fetch('/api/state');state=await r.json();render()}
-function render(){renderTasks();const s=state;el('stats').textContent='作品：'+s.books.length+' · 章节：'+s.chapters.length+' · 待发布：'+s.chapters.filter(x=>x.status==='queued').length;
-el('books').innerHTML=s.books.map(b=>'<p><b>'+escapeHtml(b.title)+'</b> · '+escapeHtml(b.genre)+' · <a href="/api/export/'+b.id+'">导出 TXT</a> <button onclick="openPlan('+b.id+')">编辑大纲</button> <button onclick="openPlanner('+b.id+')">全书规划</button> <button onclick="openMemory('+b.id+')">记忆库</button> <button onclick="showCast('+b.id+')">关系图</button></p>').join('')||'暂无作品';
+function render(){renderModels();renderTasks();const s=state;el('stats').textContent='作品：'+s.books.length+' · 章节：'+s.chapters.length+' · 待发布：'+s.chapters.filter(x=>x.status==='queued').length;
+el('books').innerHTML=s.books.map(b=>'<p><b>'+escapeHtml(b.title)+'</b> · '+escapeHtml(b.genre)+' · <a href="/api/export/'+b.id+'">导出 TXT</a> <button onclick="openPlan('+b.id+')">编辑大纲</button> <button onclick="openPlanner('+b.id+')">全书规划</button> <button onclick="openMemory('+b.id+')">记忆库</button> <button onclick="showCast('+b.id+')">关系图</button> <button onclick="openAudit('+b.id+')">全书检查</button></p>').join('')||'暂无作品';
 const options=s.books.map(b=>'<option value="'+b.id+'">'+escapeHtml(b.title)+'</option>').join('');
 for(const id of ['book','metricBook','calendarBook']){const prev=el(id).value;el(id).innerHTML=options;if(s.books.some(x=>String(x.id)===prev))el(id).value=prev}
 const filter=el('findBook'), previous=filter.value
@@ -195,6 +208,74 @@ const s=state, book=Number(el('findBook').value), query=el('findChapter').value.
 const results=s.chapters.filter(c=>(!book||c.book_id===book)&&
   (/^[0-9]+$/.test(query)?c.number===Number(query):c.title.includes(query)))
 el('chapters').innerHTML=results.map(c=>'<div class="chapter"><b>'+escapeHtml(s.books.find(b=>b.id===c.book_id)?.title)+' · 第'+c.number+'章 '+escapeHtml(c.title)+'</b><p class="muted">状态：'+escapeHtml(c.status)+' · 汉字：'+(c.body.match(/[\u4e00-\u9fff]/g)||[]).length+'</p><p>'+escapeHtml(c.review)+'</p><button onclick="editChapter('+c.id+')">编辑</button><button onclick="showHistory('+c.id+')">历史版本 ('+(c.revision-1)+')</button><button onclick="review('+c.id+')">规则预检</button><button onclick="compareStyle('+c.id+')">文风统计</button><button onclick="five('+c.id+',this)">AI 五轮审稿</button><button onclick="propose('+c.id+',false)">提取记忆</button>'+(c.ai_review?'<button onclick="propose('+c.id+',true)">生成修订稿</button>':'')+(c.ai_review?'<details><summary>查看五轮报告</summary><div style="white-space:pre-wrap">'+escapeHtml(c.ai_review)+'</div></details>':'')+'<button onclick="mark('+c.id+',\'queued\')">加入队列</button><button onclick="mark('+c.id+',\'uploaded\')">确认已上传</button><button onclick="mark('+c.id+',\'published\')">确认已发布</button></div>').join('')||'暂无章节';
+}
+let auditRows=[],auditIndex=0,auditFacts='',auditing=false,auditStop=false
+function openAudit(book){
+  if(auditing)return
+  auditRows=state.chapters.filter(c=>c.book_id===book).sort((a,b)=>a.number-b.number)
+  auditIndex=0
+  auditFacts=''
+  el('auditTitle').textContent=state.books.find(b=>b.id===book).title+' · 全书检查'
+  const issues=[],seen=new Map()
+  let next=1
+  for(const c of auditRows){
+    if(c.number>next)issues.push('缺章：'+next+'–'+(c.number-1))
+    next=c.number+1
+    const body=c.body.trim()
+    if(!body)issues.push('第'+c.number+'章正文为空')
+    else if(seen.has(body))issues.push('第'+c.number+'章与第'+seen.get(body)+'章正文相同')
+    else seen.set(body,c.number)
+  }
+  el('localAudit').textContent='共 '+auditRows.length+' 章 · '+(issues.join('\n')||'未发现缺章、空章或完全相同的正文')
+  auditRows=auditRows.filter(c=>c.body.trim())
+  el('auditReport').textContent=''
+  el('auditStatus').textContent='可检查 '+auditRows.length+' 章'
+  el('startAudit').disabled=!auditRows.length
+  el('audit').showModal()
+}
+async function runAudit(){
+  if(auditing||!confirm('将按顺序发送已保存正文、前章末尾、前文事实和有效记忆给默认模型，最多再调用 '+(auditRows.length-auditIndex)+' 次。此检查独立计费，不受创作任务预算限制。继续？'))return
+  auditing=true
+  auditStop=false
+  el('startAudit').disabled=true
+  el('stopAudit').disabled=false
+  try{
+    while(!auditStop&&auditIndex<auditRows.length){
+      const c=auditRows[auditIndex]
+      el('auditStatus').textContent='正在检查第'+c.number+'章 · 已完成 '+auditIndex+'/'+auditRows.length
+      const result=await api('audit',{id:c.id,revision:c.revision,facts:auditFacts})
+      auditFacts=result.facts
+      el('auditReport').textContent+='第'+c.number+'章 · '+c.title+'\n'+result.report+'\n\n'
+      auditIndex++
+    }
+    el('auditStatus').textContent='已完成 '+auditIndex+'/'+auditRows.length
+  }catch(e){el('auditStatus').textContent=e.message+' · 已完成 '+auditIndex+' 章'}
+  finally{
+    auditing=false
+    el('startAudit').disabled=auditIndex===auditRows.length
+    el('stopAudit').disabled=true
+  }
+}
+function downloadAudit(){
+  const content=['auditTitle','localAudit','auditStatus','auditReport'].map(id=>el(id).textContent).join('\n\n')
+  const link=document.createElement('a')
+  link.href=URL.createObjectURL(new Blob([content],{type:'text/plain;charset=utf-8'}))
+  link.download='NovelOS-检查报告.txt'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),2000)
+}
+el('audit').onclose=()=>{auditStop=true}
+function renderModels(){
+  for(const id of ['writer','reviewer']){
+    const field=el(id), previous=field.value
+    field.replaceChildren(...state.models.map(x=>new Option(x,x)))
+    if(state.models.includes(previous))field.value=previous
+  }
+}
+async function raiseBudget(task){
+  const budget=prompt('当前预算 ¥'+task.budget/10000+'，请输入新的总预算（元）')
+  if(!budget||!confirm('确认将该任务的估算预算提高至 ¥'+budget+'？'))return
+  await run(()=>api('budget',{id:task.id,version:task.version,budget,confirmed:true}))
 }
 function localDay(){
   const now=new Date()
@@ -715,9 +796,11 @@ function renderTasks(){
     card.className='chapter'
     const book=state.books.find(b=>b.id===t.book_id)
     const step=t.stage==='review'?'审稿第 '+((JSON.parse(t.payload).reports?.length||0)+1)+' 轮':steps[t.stage]
-    const rate=Number(el('rate').value)
+    const rate=t.rate/10000
     card.textContent=book.title+' · 第 '+t.first+'–'+t.last+' 章 · 第 '+t.number+' 章 '+step+
-      ' · 分数线 '+t.threshold+' · 请求 '+t.calls+' 次'+(rate>0?' · 估算 ¥'+(rate*t.calls).toFixed(2):'')
+      ' · 分数线 '+t.threshold+' · 请求 '+t.calls+' 次'+(rate>0?' · 估算 ¥'+(rate*t.calls).toFixed(4):'')+
+      (t.budget?' / ¥'+t.budget/10000+' · 剩余 '+Math.max(0,Math.floor(t.budget/t.rate)-t.calls)+' 次':'')+
+      ' · 写作 '+(t.writer||'默认')+' · 审稿 '+(t.reviewer||'默认')
     const bar=document.createElement('progress')
     bar.max=t.last-t.first+1
     bar.value=t.stage==='done'?bar.max:t.number-t.first
@@ -744,6 +827,7 @@ function renderTasks(){
         button('核对建议',()=>propose(t.chapter,t.stage==='choose',t))
         button(t.stage==='choose'?'保留原稿':'跳过记忆',()=>decide(t,'skip'))
       }else button('继续 / 重试',()=>controlTask(t.id,'start'))
+      if(t.budget)button('提高预算',()=>raiseBudget(t))
       button('结束任务',()=>decide(t,'cancel'))
     }
     box.append(card)
@@ -761,6 +845,7 @@ async function decide(t,action,data={}){
 async function createTask(){
   try{
     const result=await api('task',{book_id:el('book').value,first:el('number').value,count:el('amount').value,
+      writer:el('writer').value,reviewer:el('reviewer').value,rate:el('rate').value,budget:el('budget').value,
       threshold:el('threshold').value,prompt:el('prompt').value})
     await load()
     await controlTask(result.id,'start')

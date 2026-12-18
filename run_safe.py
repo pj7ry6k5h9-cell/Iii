@@ -17,6 +17,9 @@ if key:
     os.environ["NOVELOS_API_KEY"] = key
     model = input("Model [gpt-4o-mini]: ").strip()
     os.environ["NOVELOS_MODEL"] = model or "gpt-4o-mini"
+    extras = input("Additional models on same endpoint (comma separated, optional): ").strip()
+    if extras:
+        os.environ["NOVELOS_MODELS"] = extras
     endpoint = input("Trusted HTTPS API endpoint [OpenAI default]: ").strip()
     if endpoint:
         if not endpoint.startswith("https://"):
