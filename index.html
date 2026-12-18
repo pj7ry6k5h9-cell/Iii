@@ -8,6 +8,12 @@
 <button id="batch" onclick="batchWrite()">连续生成</button>
 <button id="stop" disabled onclick="stopping=true">本章完成后停止</button>
 <p id="progress" role="status"></p><span id="aiStatus" class="muted"></span><textarea id="output" placeholder="AI 结果，不自动写回正文"></textarea><button onclick="copyResult()">复制结果</button></section><section class="card"><h2>章节与发布队列</h2><div id="chapters"></div></section><section class="card"><h2>真实数据手动录入</h2><select id="metricBook"></select><input id="day" type="date"><input id="reads" type="number" min="0" placeholder="阅读量"><input id="followers" type="number" min="0" placeholder="新增追更"><input id="revenue" type="number" min="0" step="0.01" placeholder="收益"><button onclick="addMetric()">保存</button><div id="metrics"></div></section></main>
+<dialog id="proposal" style="width:min(960px,85vw)">
+<h2 id="proposalTitle"></h2>
+<div id="suggestions"></div>
+<button id="applyProposal" hidden></button>
+<button onclick="el('proposal').close()">关闭</button>
+</dialog>
 <dialog id="memory">
 <h2 id="memoryName"></h2>
 <p class="muted">连续生成和五轮审稿会发送适用章号内的未归档记忆。伏笔的结束章为回收章。</p>
@@ -49,7 +55,7 @@ function render(){const s=state;el('stats').textContent='作品：'+s.books.leng
 el('books').innerHTML=s.books.map(b=>'<p><b>'+escapeHtml(b.title)+'</b> · '+escapeHtml(b.genre)+' · <a href="/api/export/'+b.id+'">导出 TXT</a> <button onclick="openPlan('+b.id+')">编辑大纲</button> <button onclick="openMemory('+b.id+')">记忆库</button></p>').join('')||'暂无作品';
 const options=s.books.map(b=>'<option value="'+b.id+'">'+escapeHtml(b.title)+'</option>').join('');
 for(const id of ['book','metricBook']){const prev=el(id).value;el(id).innerHTML=options;if(s.books.some(x=>String(x.id)===prev))el(id).value=prev}
-el('chapters').innerHTML=s.chapters.map(c=>'<div class="chapter"><b>'+escapeHtml(s.books.find(b=>b.id===c.book_id)?.title)+' · 第'+c.number+'章 '+escapeHtml(c.title)+'</b><p class="muted">状态：'+escapeHtml(c.status)+' · 汉字：'+(c.body.match(/[\u4e00-\u9fff]/g)||[]).length+'</p><p>'+escapeHtml(c.review)+'</p><button onclick="editChapter('+c.id+')">编辑</button><button onclick="showHistory('+c.id+')">历史版本 ('+(c.revision-1)+')</button><button onclick="review('+c.id+')">规则预检</button><button onclick="five('+c.id+',this)">AI 五轮审稿</button>'+(c.ai_review?'<details><summary>查看五轮报告</summary><div style="white-space:pre-wrap">'+escapeHtml(c.ai_review)+'</div></details>':'')+'<button onclick="mark('+c.id+',\'queued\')">加入队列</button><button onclick="mark('+c.id+',\'uploaded\')">确认已上传</button><button onclick="mark('+c.id+',\'published\')">确认已发布</button></div>').join('')||'暂无章节';
+el('chapters').innerHTML=s.chapters.map(c=>'<div class="chapter"><b>'+escapeHtml(s.books.find(b=>b.id===c.book_id)?.title)+' · 第'+c.number+'章 '+escapeHtml(c.title)+'</b><p class="muted">状态：'+escapeHtml(c.status)+' · 汉字：'+(c.body.match(/[\u4e00-\u9fff]/g)||[]).length+'</p><p>'+escapeHtml(c.review)+'</p><button onclick="editChapter('+c.id+')">编辑</button><button onclick="showHistory('+c.id+')">历史版本 ('+(c.revision-1)+')</button><button onclick="review('+c.id+')">规则预检</button><button onclick="five('+c.id+',this)">AI 五轮审稿</button><button onclick="propose('+c.id+',false)">提取记忆</button>'+(c.ai_review?'<button onclick="propose('+c.id+',true)">生成修订稿</button>':'')+(c.ai_review?'<details><summary>查看五轮报告</summary><div style="white-space:pre-wrap">'+escapeHtml(c.ai_review)+'</div></details>':'')+'<button onclick="mark('+c.id+',\'queued\')">加入队列</button><button onclick="mark('+c.id+',\'uploaded\')">确认已上传</button><button onclick="mark('+c.id+',\'published\')">确认已发布</button></div>').join('')||'暂无章节';
 el('metrics').innerHTML=s.metrics.slice(0,15).map(x=>'<p>'+escapeHtml(x.day)+' · 阅读 '+x.reads+' · 追更 '+x.followers+' · 收益 ¥'+x.revenue+'</p>').join('')||'暂无真实数据'}
 function createBook(){run(()=>api('books',{title:el('title').value,genre:el('genre').value}))}
 let memoryBook, currentMemory
@@ -217,6 +223,81 @@ async function batchWrite(){
     el('progress').textContent='已保存 '+done+'/'+amount+' 章草稿'
   }catch(e){el('progress').textContent='已确认保存 '+done+' 章。'+e.message}
   finally{el('batch').disabled=false;el('stop').disabled=true}
+}
+async function propose(id,revise){
+  const c=state.chapters.find(x=>x.id===id)
+  const action=revise?'生成修订稿':'提取记忆'
+  if(!confirm(action+'将向模型发送已保存正文、有效记忆'+(revise?'和五轮报告':'')+'，调用一次。继续？'))return
+  const dialog=el('proposal'), content=el('suggestions'), apply=el('applyProposal')
+  el('proposalTitle').textContent='第'+c.number+'章 · '+c.title+' · '+action
+  content.textContent='正在请求模型…'
+  apply.hidden=true
+  apply.disabled=false
+  dialog.showModal()
+  const source={id,revision:c.revision}
+  const request=Symbol()
+  dialog.request=request
+  try{
+    const result=await api(revise?'revise':'extract',source)
+    if(dialog.request!==request||!dialog.open)return
+    content.replaceChildren()
+    if(revise){
+      const grid=document.createElement('div')
+      grid.className='grid'
+      for(const [label,text] of [['原文',c.body],['修订稿',result.body]]){
+        const col=document.createElement('section')
+        col.textContent=label+' · '+text.length+' 字符'
+        const pre=document.createElement('pre')
+        pre.textContent=text
+        col.append(pre)
+        grid.append(col)
+      }
+      content.append(grid)
+      apply.textContent='载入修订稿'
+      apply.onclick=()=>{
+        if(!confirm('替换编辑框内容？数据库原文保留至手动保存。'))return
+        dialog.close()
+        fillEditor(c,{title:c.title,body:result.body})
+      }
+    }else{
+      content.textContent='勾选要保存的建议。新增记忆从本章生效，摘要归入时间线。'
+      const choices=[]
+      for(const item of [...result.items,...result.resolved]){
+        const card=document.createElement('div'),label=document.createElement('label')
+        card.className='chapter'
+        const check=document.createElement('input')
+        check.type='checkbox'
+        check.style.width='auto'
+        label.append(check,item.id?'将此伏笔的回收章设为第'+c.number+'章':item.kind)
+        const note=document.createElement('textarea')
+        note.style.minHeight='70px'
+        note.value=item.note
+        note.maxLength=1000
+        note.readOnly=!!item.id
+        card.append(label,note)
+        content.append(card)
+        choices.push({item,check,note})
+      }
+      apply.textContent='确认写入所选记忆'
+      apply.onclick=async()=>{
+        const items=[],resolved=[]
+        for(const {item,check,note} of choices){
+          if(!check.checked)continue
+          if(item.id)resolved.push(item)
+          else items.push({kind:item.kind,note:note.value})
+        }
+        if(!items.length&&!resolved.length)return alert('请先勾选建议')
+        apply.disabled=true
+        try{
+          await api('accept',{...source,items,resolved,confirmed:true})
+          if(dialog.request===request)dialog.close()
+          await load()
+        }catch(e){alert(e.message)}
+        finally{if(dialog.request===request)apply.disabled=false}
+      }
+    }
+    apply.hidden=false
+  }catch(e){if(dialog.request===request)content.textContent=e.message}
 }
 async function five(id,button){
   if(!confirm('将发送已保存的正文、有效记忆和前章末尾给 AI，调用五次。成功后更新审稿报告，继续？'))return

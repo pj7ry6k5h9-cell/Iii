@@ -8,6 +8,52 @@ import app
 
 
 class WritingTest(unittest.TestCase):
+    def seed_chapter(self):
+        with app.db() as c:
+            c.execute("INSERT INTO chapters(book_id,number,title,body) VALUES(1,2,'门','开门')")
+            app.save_memory(c, dict(book_id=1, kind="伏笔", start=1, note="钥匙"))
+
+    @patch("app.ask")
+    def test_extract_confirm(self, ask):
+        self.seed_chapter()
+        source = dict(id=1, revision=1)
+        ask.return_value = '{"summary":"开门","items":[{"kind":"人物关系","note":"同门"}],"resolved":[1]}'
+        suggestions = app.suggest(source)
+        data = dict(**source, **suggestions, confirmed=True)
+        with app.db() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM memories").fetchone()[0], 1)
+            app.accept_suggestions(c, data)
+        with app.db() as c:
+            self.assertEqual(c.execute("SELECT end FROM memories WHERE id=1").fetchone()[0], 2)
+            self.assertIn("同门", app.memory_context(c, 1, 3))
+            self.assertNotIn("钥匙", app.memory_context(c, 1, 3))
+        for bad in ("非 JSON", '{"summary":"摘要","items":[],"resolved":[99]}'):
+            ask.return_value = bad
+            with self.assertRaises(ValueError):
+                app.suggest(source)
+
+    def test_accept_atomic(self):
+        self.seed_chapter()
+        data = dict(id=1, revision=1, confirmed=True, items=[dict(kind="时间线", note="开门")],
+                    resolved=[dict(id=1, revision=99)])
+        for change in [{}, {"confirmed": False}, {"revision": 2}]:
+            with self.assertRaises(ValueError), app.db() as c:
+                app.accept_suggestions(c, {**data, **change})
+        with app.db() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM memories").fetchone()[0], 1)
+
+    @patch("app.ask")
+    def test_scoring_and_revision_preview(self, ask):
+        self.seed_chapter()
+        source = dict(id=1, revision=1)
+        with self.assertRaises(ValueError):
+            app.suggest(source, revise=True)
+        ask.side_effect = [f"评分：{n}/100\n建议" for n in range(80, 85)] + ["修订后正文"]
+        app.review_five(1)
+        self.assertEqual(app.suggest(source, revise=True)["body"], "修订后正文")
+        self.assertIn("五轮均分：82.0/100", ask.call_args.args[0])
+        self.assertEqual(self.chapters()[0]["body"], "开门")
+
     @patch("app.ask")
     def test_memory_scope_and_review(self, ask):
         with app.db() as c:
