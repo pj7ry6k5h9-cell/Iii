@@ -11,6 +11,32 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 
 class NovelOSSmokeTest(unittest.TestCase):
+    def test_calendar(self):
+        def post(path, **data):
+            return self.request("POST", "/api/" + path, data)[0]
+
+        def state():
+            return self.request("GET", "/api/state")[1]
+
+        post("books", title="更新测试")
+        book = state()["books"][0]["id"]
+        post("chapters", book_id=book, number=2, title="原稿", body="保留")
+        plan = dict(book_id=book, day="2028-02-29", start=2, per_day=2, days=2, confirmed=True)
+        for invalid in [dict(day="2027-02-29"), dict(days=0), dict(per_day=11),
+                        dict(book_id=-1), dict(confirmed=False), dict(start=1.5)]:
+            self.assertEqual(post("updates", **{**plan, **invalid}), 400)
+        self.assertEqual(post("updates", **plan), 200)
+        self.assertEqual(post("updates", **dict(plan, start=1)), 400)
+        rows = state()["updates"]
+        self.assertEqual([r["number"] for r in rows], [5, 4, 3, 2])
+        self.assertEqual(rows[0]["day"], "2028-03-01")
+        row = rows[-1]
+        self.assertEqual(post("unschedule", **dict(row, book_id=-1, confirmed=True)), 400)
+        self.assertEqual(post("unschedule", **row, confirmed=True), 200)
+        self.assertEqual(post("unschedule", **row, confirmed=True), 400)
+        self.assertEqual(len(state()["updates"]), 3)
+        self.assertEqual(state()["chapters"][0]["body"], "保留")
+
     def test_metric_validation(self):
         self.request("POST", "/api/books", {"title": "运营"})
         book = self.request("GET", "/api/state")[1]["books"][0]

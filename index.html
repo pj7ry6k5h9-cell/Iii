@@ -1,10 +1,51 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NovelOS</title>
-<style>body{margin:0;background:#0b1220;color:#e7edf7;font:15px system-ui,sans-serif}header{background:#172238;padding:24px}main{max-width:1050px;margin:auto;padding:16px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}.card{background:#1b2940;border:1px solid #36455e;border-radius:14px;padding:18px;margin:12px 0}input,textarea,select{box-sizing:border-box;width:100%;padding:11px;margin:7px 0;background:#0d182a;border:1px solid #52627e;color:white;border-radius:7px}textarea{min-height:150px}button{background:#5287e7;color:white;border:0;border-radius:8px;padding:10px 14px;margin:4px;cursor:pointer}.muted{color:#b3c0d3}.chapter{border-bottom:1px solid #52627e;padding:12px 0}a{color:#acc9ff}h1{margin:0}dialog{width:min(600px,85vw);color:inherit;background:#1b2940;border:1px solid #506889;border-radius:14px}dialog::backdrop{background:#0009}dialog textarea{min-height:32vh}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
-<header><h1>NovelOS <small>本地 MVP</small></h1><p class="muted">小说管理 · 章节编辑 · 规则检查 · AI 辅助 · 发布记录 · 数据录入</p></header>
+<style>body{margin:0;background:#0b1220;color:#e7edf7;font:15px system-ui,sans-serif}header{background:#172238;padding:24px}main{max-width:1050px;margin:auto;padding:16px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}.card{background:#1b2940;border:1px solid #36455e;border-radius:14px;padding:18px;margin:12px 0}input,textarea,select{box-sizing:border-box;width:100%;padding:11px;margin:7px 0;background:#0d182a;border:1px solid #52627e;color:white;border-radius:7px}textarea{min-height:150px}button{background:#5287e7;color:white;border:0;border-radius:8px;padding:10px 14px;margin:4px;cursor:pointer}.muted{color:#b3c0d3}.chapter{border-bottom:1px solid #52627e;padding:12px 0}a{color:#acc9ff}h1{margin:0}dialog{width:min(600px,85vw);color:inherit;background:#1b2940;border:1px solid #506889;border-radius:14px}dialog::backdrop{background:#0009}dialog textarea{min-height:32vh}pre{white-space:pre-wrap;overflow-wrap:anywhere}:root{color-scheme:dark;scroll-padding-top:75px}
+body{line-height:1.6;overflow-wrap:anywhere}
+header{padding:20px max(16px,calc((100% - 1050px)/2));background:linear-gradient(115deg,#17294a,#103337)}
+header small{font-size:16px;color:#8be2ce}
+header p,h2{margin:4px 0 10px}
+nav{position:sticky;top:0;z-index:3;display:flex;gap:6px;overflow:auto;background:#101c30;padding:8px max(12px,calc((100% - 1050px)/2));border-bottom:1px solid #384968}
+nav a{flex:none;padding:8px 13px;text-decoration:none;border-radius:8px;color:#dbe9ff}
+nav a:hover,nav a:focus,.today{outline:2px solid #6dddc3;outline-offset:-2px}
+.grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))}
+.grid>*,.card,select,input,fieldset{min-width:0}
+button{background:#315fae;min-height:42px;max-width:100%;font:inherit;padding:8px 12px}
+button:hover,nav a:hover{background:#274a79}
+button:disabled{opacity:.6}
+button.primary,#batch,#saveMemory,.selected{background:#83e0cb;color:#102e30;font-weight:650}
+dialog{box-sizing:border-box;max-width:96vw;max-height:90dvh}
+#body{min-height:290px;line-height:1.8}
+#books{max-height:520px;overflow:auto}
+#books p{padding-top:10px;border-top:1px solid #42516b}
+#stats{font-size:18px;color:#9fe9d6}
+#calendarGrid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;text-align:center}
+#calendarGrid button{margin:0;padding:6px 0;background:#101c30;min-height:62px}
+#calendarGrid small{display:block;font-size:12px}
+#calendarGrid .planned{background:#294777}
+#calendarGrid .complete{background:#186653}
+#calendarGrid .selected{background:#83e0cb}
+#calendarGrid .overdue{box-shadow:inset 0 -4px #faa575}
+#calendarGrid .selected{color:#102e30}
+.toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.toolbar strong{flex:1;text-align:center}
+.linkrow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) minmax(0,1fr);align-items:center;text-align:center;margin:8px 0}
+.linkrow span{border-bottom:2px solid #83e0cb;color:#b8ebde}
+.linkrow button{margin:0;background:#253f64;border:1px solid #6993ca}
+.linkrow button:first-child{background:#13564e;border-color:#5bdcc2}
+@media(max-width:620px){
+main{padding:8px}.card,dialog{padding:12px}.card{margin:6px 0}
+.grid{gap:4px}h1{font-size:24px}h2{font-size:19px}
+input,textarea,select{font-size:16px}nav{gap:0}nav a{padding:8px}
+button{min-height:44px;margin:3px;padding:8px}
+#calendarGrid{gap:3px}#calendarGrid small{font-size:11px}
+}
+</style>
+<header><h1>NovelOS <small>创作工作台</small></h1><p class="muted">小说管理 · 章节编辑 · 规则检查 · AI 辅助 · 发布记录 · 数据录入</p></header>
+<nav aria-label="工作台"><a href="#library">作品</a><a href="#editor">写作</a><a href="#assistant">AI 创作</a><a href="#calendar">日历</a><a href="#queue">章节</a><a href="#analytics">运营</a></nav>
 <main><section class="card"><strong>说明</strong><p class="muted">此程序不自动登录或发布番茄小说，不会自动抓取后台数据。上传与发布状态仅为手工记录。默认仅 Windows 本机可访问。</p><div id="stats"></div>
 <button onclick="backupNow(this)">立即备份数据库</button>
-<span id="backupInfo" role="status"></span></section><div class="grid"><section class="card"><h2>创建作品</h2><input id="title" placeholder="小说名称"><input id="genre" placeholder="题材"><button onclick="createBook()">创建</button><div id="books"></div></section><section class="card"><h2>章节编辑</h2><select id="book"></select><input id="number" type="number" min="1" placeholder="章节号"><input id="chapterTitle" placeholder="章节标题"><textarea id="body" placeholder="正文"></textarea><p id="count" class="muted"></p><button onclick="saveChapter()">保存章节</button><button onclick="restoreDraft()">恢复本机草稿</button>
-<p id="draftStatus" class="muted"></p></section></div><section class="card"><h2>AI 创作助手（需要 API Key）</h2><textarea id="prompt" placeholder="粘贴设定、已有剧情和写作要求"></textarea><button onclick="generate()">生成 / 审稿</button><hr>
+<span id="backupInfo" role="status"></span></section><div class="grid"><section class="card" id="library"><h2>创建作品</h2><input id="title" placeholder="小说名称"><input id="genre" placeholder="题材"><button onclick="createBook()">创建</button><div id="books"></div></section><section class="card" id="editor"><h2>章节编辑</h2><select id="book"></select><input id="number" type="number" min="1" placeholder="章节号"><input id="chapterTitle" placeholder="章节标题"><textarea id="body" placeholder="正文"></textarea><p id="count" class="muted"></p><button class="primary" onclick="saveChapter()">保存章节</button><button onclick="restoreDraft()">恢复本机草稿</button>
+<p id="draftStatus" class="muted"></p></section></div><section class="card" id="assistant"><h2>AI 创作助手（需要 API Key）</h2><textarea id="prompt" placeholder="粘贴设定、已有剧情和写作要求"></textarea><button onclick="generate()">生成 / 审稿</button><hr>
 <label>从编辑器所选作品和章号开始，按上方要求连续生成并保存新草稿（1–10 章）
 <input id="amount" type="number" value="1" min="1" max="10"></label>
 <button id="batch" onclick="batchWrite()">连续生成</button>
@@ -16,7 +57,31 @@
 <button onclick="createTask()">创建创作任务</button>
 <button id="pauseTask" hidden onclick="controlTask(queue.running,'pause')">本步后暂停</button>
 <p id="taskStatus" role="status"></p><div id="tasks"></div>
-<p id="progress" role="status"></p><span id="aiStatus" class="muted"></span><textarea id="output" placeholder="AI 结果，不自动写回正文"></textarea><button onclick="copyResult()">复制结果</button></section><section class="card"><h2>章节与发布队列</h2><div id="chapters"></div></section><section class="card"><h2>真实数据手动录入</h2><select id="metricBook" onchange="renderMetrics()"></select><input id="day" type="date"><input id="reads" type="number" min="0" placeholder="阅读量"><input id="followers" type="number" min="0" placeholder="新增追更"><input id="revenue" type="number" min="0" step="0.01" placeholder="收益"><button onclick="addMetric()">保存</button><h2>作品运营分析</h2>
+<p id="progress" role="status"></p><span id="aiStatus" class="muted"></span><textarea id="output" placeholder="AI 结果，不自动写回正文"></textarea><button onclick="copyResult()">复制结果</button></section><section class="card" id="calendar">
+<h2>创作日历</h2>
+<select id="calendarBook" aria-label="日历作品" onchange="renderCalendar()"></select>
+<div class="grid">
+<div>
+<div class="toolbar"><button onclick="moveMonth(-1)" aria-label="上月">‹</button><strong id="monthLabel"></strong><button onclick="pickDate(localDay())">今天</button><button onclick="moveMonth(1)" aria-label="下月">›</button></div>
+<div id="calendarGrid"></div>
+<p class="muted">已发布 / 计划章数 · 橙线表示逾期未发布</p>
+</div>
+<div>
+<h3 id="dayTitle"></h3>
+<div id="dayEntries"></div>
+<details id="schedulePanel"><summary>安排每日更新</summary>
+<label>首日<input type="date" id="updateDate"></label>
+<label>首章<input type="number" id="updateStart" min="1" value="1"></label>
+<label>每天章数<input type="number" id="perDay" min="1" max="10" value="1"></label>
+<label>连续天数<input type="number" id="days" min="1" max="366" value="7"></label>
+<button class="primary" onclick="saveUpdates()">保存更新计划</button>
+<p class="muted">仅记录日程，不会调用模型或自动发布。</p>
+</details>
+</div></div></section>
+<section class="card" id="queue"><h2>章节与发布队列</h2><div class="grid">
+<select id="findBook" aria-label="按作品筛选章节" onchange="renderChapters()"></select>
+<input id="findChapter" type="search" placeholder="输入章号或标题" oninput="renderChapters()"></div>
+<div id="chapters"></div></section><section class="card" id="analytics"><h2>真实数据手动录入</h2><select id="metricBook" onchange="renderMetrics()"></select><input id="day" type="date"><input id="reads" type="number" min="0" placeholder="阅读量"><input id="followers" type="number" min="0" placeholder="新增追更"><input id="revenue" type="number" min="0" step="0.01" placeholder="收益"><button onclick="addMetric()">保存</button><h2>作品运营分析</h2>
 <p class="muted">录入每日增量。同日多条只计最后一次，未录入的日期不补零。横条表示每日阅读量。</p>
 <select id="period" aria-label="统计区间" onchange="renderMetrics()"><option value="7">截至最近记录的 7 天</option><option value="30">截至最近记录的 30 天</option><option value="0">全部记录</option></select>
 <div id="metrics"></div></section></main>
@@ -25,6 +90,20 @@
 <div id="suggestions"></div>
 <button id="applyProposal" hidden></button>
 <button onclick="el('proposal').close()">关闭</button>
+</dialog>
+<dialog id="cast">
+<h2 id="castName"></h2>
+<label>查看章号<input type="number" min="1" id="castChapter" oninput="drawCast()"></label>
+<label>中心人物<select id="castFocus" onchange="drawCast()"></select></label>
+<p class="muted">点击右侧人物切换视角。箭头从发起方指向对方。</p>
+<div id="connections"></div><pre id="freeNotes"></pre>
+<h3>新增关系</h3>
+<p class="muted">从上方章号起生效，保存到人物关系记忆。可在记忆库修改或归档。</p>
+<input id="fromPerson" maxlength="40" placeholder="人物甲">
+<input id="relation" maxlength="60" placeholder="关系，如 师从">
+<input id="toPerson" maxlength="40" placeholder="人物乙">
+<button class="primary" onclick="addEdge()">保存关系</button>
+<button onclick="el('cast').close()">关闭</button>
 </dialog>
 <dialog id="memory">
 <h2 id="memoryName"></h2>
@@ -101,11 +180,161 @@ async function api(path,data){const r=await fetch('/api/'+path,{method:'POST',he
 async function run(fn){try{await fn();await load()}catch(e){alert(e.message)}}
 async function load(){const r=await fetch('/api/state');state=await r.json();render()}
 function render(){renderTasks();const s=state;el('stats').textContent='作品：'+s.books.length+' · 章节：'+s.chapters.length+' · 待发布：'+s.chapters.filter(x=>x.status==='queued').length;
-el('books').innerHTML=s.books.map(b=>'<p><b>'+escapeHtml(b.title)+'</b> · '+escapeHtml(b.genre)+' · <a href="/api/export/'+b.id+'">导出 TXT</a> <button onclick="openPlan('+b.id+')">编辑大纲</button> <button onclick="openPlanner('+b.id+')">全书规划</button> <button onclick="openMemory('+b.id+')">记忆库</button></p>').join('')||'暂无作品';
+el('books').innerHTML=s.books.map(b=>'<p><b>'+escapeHtml(b.title)+'</b> · '+escapeHtml(b.genre)+' · <a href="/api/export/'+b.id+'">导出 TXT</a> <button onclick="openPlan('+b.id+')">编辑大纲</button> <button onclick="openPlanner('+b.id+')">全书规划</button> <button onclick="openMemory('+b.id+')">记忆库</button> <button onclick="showCast('+b.id+')">关系图</button></p>').join('')||'暂无作品';
 const options=s.books.map(b=>'<option value="'+b.id+'">'+escapeHtml(b.title)+'</option>').join('');
-for(const id of ['book','metricBook']){const prev=el(id).value;el(id).innerHTML=options;if(s.books.some(x=>String(x.id)===prev))el(id).value=prev}
-el('chapters').innerHTML=s.chapters.map(c=>'<div class="chapter"><b>'+escapeHtml(s.books.find(b=>b.id===c.book_id)?.title)+' · 第'+c.number+'章 '+escapeHtml(c.title)+'</b><p class="muted">状态：'+escapeHtml(c.status)+' · 汉字：'+(c.body.match(/[\u4e00-\u9fff]/g)||[]).length+'</p><p>'+escapeHtml(c.review)+'</p><button onclick="editChapter('+c.id+')">编辑</button><button onclick="showHistory('+c.id+')">历史版本 ('+(c.revision-1)+')</button><button onclick="review('+c.id+')">规则预检</button><button onclick="compareStyle('+c.id+')">文风统计</button><button onclick="five('+c.id+',this)">AI 五轮审稿</button><button onclick="propose('+c.id+',false)">提取记忆</button>'+(c.ai_review?'<button onclick="propose('+c.id+',true)">生成修订稿</button>':'')+(c.ai_review?'<details><summary>查看五轮报告</summary><div style="white-space:pre-wrap">'+escapeHtml(c.ai_review)+'</div></details>':'')+'<button onclick="mark('+c.id+',\'queued\')">加入队列</button><button onclick="mark('+c.id+',\'uploaded\')">确认已上传</button><button onclick="mark('+c.id+',\'published\')">确认已发布</button></div>').join('')||'暂无章节';
-renderMetrics()}
+for(const id of ['book','metricBook','calendarBook']){const prev=el(id).value;el(id).innerHTML=options;if(s.books.some(x=>String(x.id)===prev))el(id).value=prev}
+const filter=el('findBook'), previous=filter.value
+filter.innerHTML='<option value="">全部作品</option>'+options
+filter.value=previous
+renderChapters()
+renderMetrics()
+renderCalendar()
+}
+function renderChapters(){
+const s=state, book=Number(el('findBook').value), query=el('findChapter').value.trim()
+const results=s.chapters.filter(c=>(!book||c.book_id===book)&&
+  (/^[0-9]+$/.test(query)?c.number===Number(query):c.title.includes(query)))
+el('chapters').innerHTML=results.map(c=>'<div class="chapter"><b>'+escapeHtml(s.books.find(b=>b.id===c.book_id)?.title)+' · 第'+c.number+'章 '+escapeHtml(c.title)+'</b><p class="muted">状态：'+escapeHtml(c.status)+' · 汉字：'+(c.body.match(/[\u4e00-\u9fff]/g)||[]).length+'</p><p>'+escapeHtml(c.review)+'</p><button onclick="editChapter('+c.id+')">编辑</button><button onclick="showHistory('+c.id+')">历史版本 ('+(c.revision-1)+')</button><button onclick="review('+c.id+')">规则预检</button><button onclick="compareStyle('+c.id+')">文风统计</button><button onclick="five('+c.id+',this)">AI 五轮审稿</button><button onclick="propose('+c.id+',false)">提取记忆</button>'+(c.ai_review?'<button onclick="propose('+c.id+',true)">生成修订稿</button>':'')+(c.ai_review?'<details><summary>查看五轮报告</summary><div style="white-space:pre-wrap">'+escapeHtml(c.ai_review)+'</div></details>':'')+'<button onclick="mark('+c.id+',\'queued\')">加入队列</button><button onclick="mark('+c.id+',\'uploaded\')">确认已上传</button><button onclick="mark('+c.id+',\'published\')">确认已发布</button></div>').join('')||'暂无章节';
+}
+function localDay(){
+  const now=new Date()
+  return new Date(now-now.getTimezoneOffset()*60000).toISOString().slice(0,10)
+}
+let calendarDay=localDay()
+function pickDate(day){
+  calendarDay=day
+  el('updateDate').value=day
+  renderCalendar()
+}
+function moveMonth(delta){
+  const date=new Date(calendarDay)
+  date.setUTCDate(1)
+  date.setUTCMonth(date.getUTCMonth()+delta)
+  if(date.getUTCFullYear()>=1000&&date.getUTCFullYear()<=9999)pickDate(date.toISOString().slice(0,10))
+}
+function uiButton(text,action){
+  const button=document.createElement('button')
+  button.textContent=text
+  button.onclick=action
+  return button
+}
+function renderCalendar(){
+  const book=Number(el('calendarBook').value)
+  const prefix=calendarDay.slice(0,7)
+  const first=new Date(prefix+'-01')
+  const last=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+1,0)).getUTCDate()
+  const grid=el('calendarGrid'), entries=el('dayEntries')
+  const chapters=new Map(state.chapters.filter(c=>c.book_id===book).map(c=>[c.number,c]))
+  const month=state.updates.filter(x=>x.book_id===book&&x.day.startsWith(prefix)).sort((a,b)=>a.number-b.number)
+  const published=x=>chapters.get(x.number)?.status==='published'
+  el('monthLabel').textContent=prefix+' · '+month.filter(published).length+'/'+month.length+' 章'
+  grid.replaceChildren()
+  for(const label of '一二三四五六日'){
+    const day=document.createElement('span')
+    day.textContent=label
+    grid.append(day)
+  }
+  for(let i=0;i<(first.getUTCDay()+6)%7;i++)grid.append(document.createElement('span'))
+  for(let i=1;i<=last;i++){
+    const date=prefix+'-'+String(i).padStart(2,'0')
+    const plans=month.filter(x=>x.day===date)
+    const done=plans.filter(published).length
+    const cell=uiButton(i,()=>pickDate(date))
+    cell.dataset.date=date
+    cell.setAttribute('aria-label',date+' 已发布 '+done+' / '+plans.length)
+    if(plans.length){
+      const count=document.createElement('small')
+      count.textContent=done+'/'+plans.length
+      cell.append(count)
+      cell.classList.add(done===plans.length?'complete':'planned')
+      if(date<localDay()&&done<plans.length)cell.classList.add('overdue')
+    }
+    if(date===calendarDay)cell.classList.add('selected')
+    if(date===localDay())cell.classList.add('today')
+    grid.append(cell)
+  }
+  el('dayTitle').textContent=calendarDay+' 更新计划'
+  entries.replaceChildren()
+  const labels={draft:'草稿',needs_revision:'待修订',reviewed:'已审',queued:'待发布',uploaded:'已上传',published:'已发布'}
+  for(const x of month.filter(x=>x.day===calendarDay)){
+    const c=chapters.get(x.number)
+    const line=document.createElement('div')
+    line.textContent='第'+x.number+'章 · '+(c?labels[c.status]+' '+c.title:'未创建')
+    if(c)line.append(uiButton('查看章节',()=>{
+      el('findBook').value=book
+      el('findChapter').value=x.number
+      renderChapters()
+      el('queue').scrollIntoView()
+    }))
+    line.append(uiButton('撤销安排',()=>{
+      if(confirm('仅撤销第'+x.number+'章的日程，章节内容不变。继续？'))run(()=>api('unschedule',{...x,confirmed:true}))
+    }))
+    entries.append(line)
+  }
+  if(!entries.children.length)entries.textContent=book?'当天暂无安排':'请先创建作品'
+}
+async function saveUpdates(){
+  const data={book_id:Number(el('calendarBook').value),day:el('updateDate').value,
+    start:Number(el('updateStart').value),per_day:Number(el('perDay').value),days:Number(el('days').value)}
+  if(!data.book_id||!data.day)return alert('请先选择作品和日期')
+  if(!confirm('从 '+data.day+' 起安排第 '+data.start+' 至 '+(data.start+data.per_day*data.days-1)+' 章？'))return
+  try{
+    await api('updates',{...data,confirmed:true})
+    await load()
+    pickDate(data.day)
+  }catch(e){alert(e.message)}
+}
+el('updateDate').value=calendarDay
+let castBook
+function showCast(id){
+  castBook=id
+  el('castName').textContent=state.books.find(b=>b.id===id).title+' · 人物关系'
+  el('castChapter').value=Number(el('book').value)===id&&Number(el('number').value)>0?el('number').value:1
+  el('castFocus').replaceChildren()
+  drawCast()
+  el('cast').showModal()
+}
+function drawCast(focus=el('castFocus').value){
+  const n=Number(el('castChapter').value)
+  const list=el('connections')
+  list.replaceChildren()
+  const notes=state.memories.filter(m=>m.book_id===castBook&&m.kind==='人物关系'&&!m.archived&&m.start<=n&&(!m.end||n<=m.end))
+  const edges=[],other=[]
+  for(const m of notes){
+    const parts=m.note.split(/[｜|]/).map(s=>s.trim())
+    if(parts.length===3&&parts.every(Boolean)&&parts[0]!==parts[2])edges.push(parts)
+    else other.push(m.note)
+  }
+  const names=[...new Set(edges.flatMap(([a,,b])=>[a,b]))]
+  if(!names.includes(focus))focus=names[0]
+  el('castFocus').replaceChildren(...names.map(name=>new Option(name,name)))
+  if(focus)el('castFocus').value=focus
+  for(const [a,relation,b] of edges){
+    if(a!==focus&&b!==focus)continue
+    const row=document.createElement('div')
+    row.className='linkrow'
+    const label=document.createElement('span')
+    label.textContent=a===focus?relation+' →':'← '+relation
+    const peer=a===focus?b:a
+    row.append(uiButton(focus,()=>drawCast(focus)),label,uiButton(peer,()=>drawCast(peer)))
+    list.append(row)
+  }
+  if(!edges.length)list.textContent='本章暂无可连线的关系'
+  el('freeNotes').textContent=other.join('\n')
+}
+async function addEdge(){
+  const parts=['fromPerson','relation','toPerson'].map(id=>el(id).value.trim())
+  if(parts.some(s=>!s||/[｜|]/.test(s))||parts[0]===parts[2])return alert('请填写不同的人名和关系，内容中不能有竖线')
+  const book=castBook
+  try{
+    await api('memory',{book_id:book,kind:'人物关系',note:parts.join('｜'),start:Number(el('castChapter').value)})
+    await load()
+    if(book===castBook){
+      el('toPerson').value=''
+      drawCast(parts[0])
+    }
+  }catch(e){alert(e.message)}
+}
 async function backupNow(button){
   button.disabled=true
   el('backupInfo').textContent='正在备份和校验…'
@@ -438,7 +667,7 @@ function fillEditor(c,content){
   el('body').value=content.body
   count()
   draftHint()
-  scrollTo({top:0,behavior:'smooth'})
+  el('editor').scrollIntoView({block:'start'})
 }
 function review(id){run(()=>api('review',{id}))}
 function mark(id,status){let confirmed=false;if(['uploaded','published'].includes(status)){confirmed=confirm('确认已经在番茄后台实际'+(status==='published'?'发布':'上传')+'？这里只记录状态，不会自动上传。');if(!confirmed)return}run(()=>api('status',{id,status,confirmed}))}
