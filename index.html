@@ -8,11 +8,11 @@
 <button id="batch" onclick="batchWrite()">连续生成</button>
 <button id="stop" disabled onclick="stopping=true">本章完成后停止</button>
 <hr><h3>创作任务中心</h3>
-<p class="muted">沿用上方作品、起始章、数量和写作要求。逐章生成并审稿，均分低于分数线时生成修订稿。缺分时直接提取记忆。确认后点继续。</p>
+<p class="muted">关闭页面后仍会运行，请保持本地服务开启。按加入顺序执行，同一作品限一个后台任务。逐章生成并审稿，均分低于分数线时生成修订稿。缺分时直接提取记忆。确认后点继续。</p>
 <div class="grid"><label>修稿分数线（0–100）<input id="threshold" type="number" min="0" max="100" value="80"></label>
 <label>估算单次费用（元，可选）<input id="rate" type="number" min="0" step="any" oninput="renderTasks()"></label></div>
 <button onclick="createTask()">创建创作任务</button>
-<button id="pauseTask" hidden onclick="pauseRequested=true;renderTasks()">本步后暂停</button>
+<button id="pauseTask" hidden onclick="controlTask(queue.running,'pause')">本步后暂停</button>
 <p id="taskStatus" role="status"></p><div id="tasks"></div>
 <p id="progress" role="status"></p><span id="aiStatus" class="muted"></span><textarea id="output" placeholder="AI 结果，不自动写回正文"></textarea><button onclick="copyResult()">复制结果</button></section><section class="card"><h2>章节与发布队列</h2><div id="chapters"></div></section><section class="card"><h2>真实数据手动录入</h2><select id="metricBook"></select><input id="day" type="date"><input id="reads" type="number" min="0" placeholder="阅读量"><input id="followers" type="number" min="0" placeholder="新增追更"><input id="revenue" type="number" min="0" step="0.01" placeholder="收益"><button onclick="addMetric()">保存</button><div id="metrics"></div></section></main>
 <dialog id="proposal" style="width:min(960px,85vw)">
@@ -231,9 +231,10 @@ async function batchWrite(){
   }catch(e){el('progress').textContent='已确认保存 '+done+' 章。'+e.message}
   finally{el('batch').disabled=false;el('stop').disabled=true}
 }
-let runningTask=null, pauseRequested=false
+let queue={running:null,waiting:[],pausing:false,errors:{}}, queueSequence=0
 const steps={generate:'生成草稿',review:'五轮审稿',revise:'生成修订稿',choose:'待核对修订稿',extract:'提取记忆',confirm:'待确认记忆',done:'已完成',cancel:'已结束'}
 function renderTasks(){
+  const {running:runningTask,pausing:pauseRequested}=queue
   el('pauseTask').hidden=!runningTask
   el('pauseTask').disabled=pauseRequested
   el('pauseTask').textContent=pauseRequested?'正在暂停…':'本步后暂停'
@@ -260,11 +261,19 @@ function renderTasks(){
     }
     if(runningTask===t.id){
       card.prepend('执行中 · ')
-    }else if(!['done','cancel'].includes(t.stage)&&!runningTask){
+    }else if(queue.waiting.includes(t.id)){
+      card.prepend('排队第 '+(queue.waiting.indexOf(t.id)+1)+' 位 · ')
+      button('退出排队',()=>controlTask(t.id,'pause'))
+    }else if(!['done','cancel'].includes(t.stage)){
+      if(queue.errors[t.id]){
+        const error=document.createElement('p')
+        error.textContent=queue.errors[t.id]
+        card.append(error)
+      }
       if(['choose','confirm'].includes(t.stage)){
         button('核对建议',()=>propose(t.chapter,t.stage==='choose',t))
         button(t.stage==='choose'?'保留原稿':'跳过记忆',()=>decide(t,'skip'))
-      }else button('继续 / 重试',()=>drive(t.id))
+      }else button('继续 / 重试',()=>controlTask(t.id,'start'))
       button('结束任务',()=>decide(t,'cancel'))
     }
     box.append(card)
@@ -284,26 +293,35 @@ async function createTask(){
     const result=await api('task',{book_id:el('book').value,first:el('number').value,count:el('amount').value,
       threshold:el('threshold').value,prompt:el('prompt').value})
     await load()
-    await drive(result.id)
+    await controlTask(result.id,'start')
   }catch(e){alert(e.message)}
 }
-async function drive(id){
-  if(runningTask||!confirm('继续至下一处作者确认。将发送作品设定、写作要求、正文、有效记忆和审稿意见。每章最多 8 次模型调用，重试另计。继续？'))return
-  runningTask=id
-  pauseRequested=false
+async function refreshQueue(){
+  const seq=++queueSequence
+  const response=await fetch('/api/queue',{cache:'no-store'})
+  if(!response.ok)throw Error('无法获取后台进度')
+  const next=await response.json()
+  if(seq!==queueSequence)return
+  const changed=JSON.stringify(queue)!==JSON.stringify(next)
+  queue=next
+  const progress=(state.tasks||[]).map(t=>[t.id,t.version,t.calls])
+  if(JSON.stringify(progress)!==JSON.stringify(next.progress))await load()
+  else if(changed)renderTasks()
   el('taskStatus').textContent=''
+}
+async function watchQueue(){
+  try{await refreshQueue()}
+  catch{el('taskStatus').textContent='后台连接中断，任务可能仍在执行，正在重连…'}
+  finally{setTimeout(watchQueue,document.hidden?6000:1500)}
+}
+async function controlTask(id,action){
+  const t=state.tasks.find(t=>t.id===id)
+  if(!t)return
+  if(action==='start'&&!confirm('加入后台队列，关闭页面后仍会运行至下一处作者确认。将向模型发送作品设定、要求、正文、有效记忆和审稿意见。每章最多 8 次调用，重试另计。继续？'))return
   try{
-    while(!pauseRequested){
-      const t=state.tasks.find(x=>x.id===id)
-      if(!['generate','review','revise','extract'].includes(t.stage))break
-      renderTasks()
-      await api('step',{id,version:t.version,action:'run'})
-      await load()
-    }
-  }catch(e){
-    el('taskStatus').textContent='任务已停，刷新核对进度后可重试。'+e.message
-    await load()
-  }finally{runningTask=null;renderTasks()}
+    await api('queue',{id,version:t.version,action,confirmed:true})
+    await refreshQueue()
+  }catch(e){alert(e.message)}
 }
 async function propose(id,revise,task=null){
   const c=state.chapters.find(x=>x.id===id)
@@ -423,5 +441,5 @@ function restoreDraft(){
 for(const id of ['book','number'])el(id).addEventListener('input',draftHint)
 for(const id of ['chapterTitle','body'])el(id).addEventListener('input',autosave)
 draftHint()
-el('body').addEventListener('input',count);el('day').value=new Date().toLocaleDateString('en-CA');load();
+el('body').addEventListener('input',count);el('day').value=new Date().toLocaleDateString('en-CA');load().catch(()=>{}).finally(watchQueue);
 </script></html>

@@ -310,7 +310,8 @@ def advance(c, task, stage, **changes):
 
 
 def step_task(data):
-    if not task_lock.acquire(False):
+    model_step = data["action"] == "run"
+    if model_step and not task_lock.acquire(False):
         raise ValueError("已有创作任务正在执行，请稍后继续")
     try:
         with db() as c:
@@ -362,7 +363,97 @@ def step_task(data):
                         payload=json.dumps(result, ensure_ascii=False))
     finally:
         active_task.id = None
-        task_lock.release()
+        if model_step:
+            task_lock.release()
+
+
+RUNNABLE = ("generate", "review", "revise", "extract")
+
+
+class TaskQueue:
+    """Run one model request at a time. Authorization ends at each author decision."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.pending = {}
+        self.errors = {}
+        self.worker = None
+        self.running = None
+        self.pausing = False
+
+    def snapshot(self):
+        with self.lock:
+            return dict(running=self.running, pausing=self.pausing,
+                        waiting=[k for k in self.pending if k != self.running],
+                        errors=self.errors.copy())
+
+    def schedule(self, data):
+        tid = int(data["id"])
+        with self.lock:
+            if data["action"] == "pause":
+                if tid == self.running:
+                    self.pausing = True
+                else:
+                    self.pending.pop(tid, None)
+                return
+            if data["action"] != "start" or data.get("confirmed") is not True:
+                raise ValueError("请确认后台调用模型")
+            with db() as c:
+                row = c.execute("SELECT * FROM tasks WHERE id=? AND version=?",
+                                (tid, data["version"])).fetchone()
+            if not row or row["stage"] not in RUNNABLE:
+                raise ValueError("进度已变化或正在等待作者确认，请刷新")
+            if any(book == row["book_id"] for book, _ in self.pending.values()):
+                raise ValueError("该作品已有任务运行或排队，请勿重复提交")
+            self.pending[tid] = (row["book_id"], row["version"])
+            self.errors.pop(tid, None)
+            if self.worker is None:
+                self.worker = threading.Thread(target=self._drain, daemon=True)
+                self.worker.start()
+
+    def manual(self, data):
+        # Author decisions can proceed for other books during a long model request.
+        with self.lock:
+            tid = int(data["id"])
+            if tid in self.pending:
+                raise ValueError("请先暂停任务并等待本步结束")
+            if data["action"] == "run":
+                raise ValueError("请刷新页面，使用后台任务中心")
+            step_task(data)
+            self.errors.pop(tid, None)
+
+    def _drain(self):
+        while True:
+            with self.lock:
+                if self.pausing and self.running is not None:
+                    self.pending.pop(self.running, None)
+                    self.running = None
+                    self.pausing = False
+                if not self.pending:
+                    self.worker = None
+                    return
+                tid = self.running = next(iter(self.pending))
+                book, version = self.pending[tid]
+            error = None
+            try:
+                step_task(dict(id=tid, version=version, action="run"))
+                with db() as c:
+                    row = c.execute("SELECT stage,version FROM tasks WHERE id=?", (tid,)).fetchone()
+                again = row["stage"] in RUNNABLE and row["version"] == version + 1
+            except Exception:
+                # Never forward arbitrary exception text or provider responses.
+                error = "本步失败，请核对模型配置、网络、章节版本和记忆长度后重试"
+            with self.lock:
+                if error:
+                    self.errors[tid] = error
+                if error or self.pausing or not again:
+                    del self.pending[tid]
+                    self.running = None
+                    self.pausing = False
+                else:
+                    self.pending[tid] = (book, version + 1)
+
+
+scheduler = TaskQueue()
 
 
 class App(BaseHTTPRequestHandler):
@@ -407,6 +498,12 @@ class App(BaseHTTPRequestHandler):
             return
         if path == "/api/health":
             return self.reply({"ok": True, "ai_configured": bool(os.getenv("NOVELOS_API_KEY"))})
+        if path == "/api/queue":
+            status = scheduler.snapshot()
+            with db() as c:
+                status["progress"] = [tuple(r) for r in c.execute(
+                    "SELECT id,version,calls FROM tasks ORDER BY id DESC")]
+            return self.reply(status)
         if path == "/api/state":
             with db() as c:
                 return self.reply({k: [dict(x) for x in c.execute("SELECT * FROM " + k + " ORDER BY id DESC")]
@@ -445,8 +542,11 @@ class App(BaseHTTPRequestHandler):
                 with db() as c:
                     tid = create_task(c, data)
                 return self.reply({"id": tid})
+            if path == "/api/queue":
+                scheduler.schedule(data)
+                return self.reply({"ok": True})
             if path == "/api/step":
-                step_task(data)
+                scheduler.manual(data)
                 return self.reply({"ok": True})
             if path == "/api/ai":
                 prompt = str(data.get("prompt", "")).strip()

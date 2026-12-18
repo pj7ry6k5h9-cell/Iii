@@ -8,6 +8,97 @@ import app
 
 
 class WritingTest(unittest.TestCase):
+    def queue_task(self, book, first=1):
+        with app.db() as c:
+            tid = app.create_task(c, dict(book_id=book, first=first, count=1, threshold=80, prompt=""))
+        return dict(id=tid, version=1, action="start", confirmed=True)
+
+    @patch("app.ask")
+    def test_queue_pause_and_resume(self, ask):
+        import threading
+        started, release = threading.Event(), threading.Event()
+
+        def blocked(prompt):
+            started.set()
+            release.wait(5)
+            return "第一章\n正文"
+
+        ask.side_effect = blocked
+        queue = app.TaskQueue()
+        task = self.queue_task(1)
+        second = self.queue_task(1, 2)
+        with self.assertRaises(ValueError):
+            queue.schedule(dict(task, confirmed=False))
+        queue.schedule(task)
+        worker = queue.worker
+        try:
+            self.assertTrue(started.wait(3))
+            for duplicate in (task, second):
+                with self.assertRaises(ValueError):
+                    queue.schedule(duplicate)
+            with self.assertRaises(ValueError):
+                queue.manual(dict(task, action="cancel"))
+            queue.schedule(dict(task, action="pause"))
+            self.assertTrue(queue.snapshot()["pausing"])
+        finally:
+            release.set()
+            worker.join(5)
+        self.assertEqual(ask.call_count, 1)
+        self.assertEqual(self.task()["stage"], "review")
+        restarted = app.TaskQueue()
+        self.assertIsNone(restarted.snapshot()["running"])
+        with self.assertRaises(ValueError):
+            restarted.schedule(task)
+        ask.side_effect = ["评分：90/100\n通过"]*5 + ['{"summary":"摘要","items":[],"resolved":[]}']
+        restarted.schedule(dict(task, version=2))
+        worker = restarted.worker
+        if worker:
+            worker.join(5)
+        self.assertEqual(self.task()["stage"], "confirm")
+        self.assertEqual(ask.call_count, 7)
+        self.assertIsNone(restarted.snapshot()["running"])
+
+    @patch("app.ask")
+    def test_queue_failure_isolation(self, ask):
+        import threading
+        started, release = threading.Event(), threading.Event()
+        with app.db() as c:
+            c.execute("INSERT INTO books(title) VALUES('第二本')")
+            c.execute("INSERT INTO books(title) VALUES('第三本')")
+        tasks = [self.queue_task(book) for book in (1, 2, 3)]
+        queue = app.TaskQueue()
+
+        def model(prompt):
+            if not started.is_set():
+                started.set()
+                release.wait(5)
+                raise RuntimeError("private-test-string")
+            if prompt.startswith("审稿"):
+                return "评分：60/100\n意见"
+            if prompt.startswith("根据审稿"):
+                return "修改建议"
+            return "另一章\n正文"
+
+        ask.side_effect = model
+        queue.schedule(tasks[0])
+        worker = queue.worker
+        try:
+            self.assertTrue(started.wait(3))
+            queue.schedule(tasks[1])
+            queue.schedule(tasks[2])
+            self.assertEqual(queue.snapshot()["waiting"], [2, 3])
+            queue.schedule(dict(tasks[2], action="pause"))
+        finally:
+            release.set()
+            worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertNotIn("private-test-string", str(queue.snapshot()))
+        self.assertIn(1, queue.snapshot()["errors"])
+        with app.db() as c:
+            self.assertEqual([r[0] for r in c.execute("SELECT stage FROM tasks ORDER BY id")],
+                             ["generate", "choose", "generate"])
+        self.assertEqual(self.chapters()[0]["book_id"], 2)
+
     def task(self):
         with app.db() as c:
             return dict(c.execute("SELECT * FROM tasks").fetchone())
