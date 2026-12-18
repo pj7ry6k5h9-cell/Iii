@@ -8,6 +8,45 @@ import app
 
 
 class WritingTest(unittest.TestCase):
+    def test_snapshot_restore(self):
+        self.seed_chapter()
+        backup = app.backup_database()
+        with app.db() as c:
+            c.execute("UPDATE chapters SET body='新稿'")
+        with self.assertRaises(FileExistsError):
+            app.snapshot(backup, app.DB)
+        restored = app.restore_copy(backup)
+        self.assertEqual(self.chapters()[0]["body"], "新稿")
+        self.assertEqual({f.name for f in restored.iterdir()}, {"app.py", "index.html", "novelos.db"})
+        with patch.object(app, "DB", restored / "novelos.db"):
+            app.startup()
+            self.assertEqual(self.chapters()[0]["body"], "开门")
+        invalid = backup.parent / "invalid.db"
+        invalid.write_bytes(b"invalid data")
+        with self.assertRaises(app.sqlite3.DatabaseError):
+            app.restore_copy(invalid)
+        self.assertEqual(self.chapters()[0]["body"], "新稿")
+
+    @patch("app.ask")
+    def test_style_scope(self, ask):
+        self.seed_chapter()
+        with app.db() as c:
+            app.save_memory(c, dict(book_id=1, kind="文风", note="少用形容词", start=2, end=2))
+            c.execute("INSERT INTO chapters(book_id,number,title,body) VALUES(1,1,'前','你好。再见。')")
+            c.execute("INSERT INTO books(title) VALUES('另一本')")
+            c.execute("INSERT INTO chapters(book_id,number,title,body) VALUES(2,1,'其他','其他作品的长句')")
+            self.assertIn("平均句长2.0", app.style_reference(c, 1, 2))
+            self.assertNotIn("少用形容词", app.memory_context(c, 1, 3))
+            self.assertEqual(app.style_reference(c, 1, 1), "")
+        ask.return_value = "评分：80/100\n意见"
+        app.review_five(1)
+        prompts = [call.args[0] for call in ask.call_args_list]
+        self.assertIn("因果", prompts[0])
+        self.assertIn("称谓", prompts[1])
+        self.assertIn("少用形容词", prompts[3])
+        self.assertIn("平均句长2.0", prompts[3])
+        self.assertNotIn("其他作品的长句", "".join(prompts))
+
     def test_plan_gaps(self):
         pid = self.blueprint()["id"]
         def save(first, n):

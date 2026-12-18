@@ -1,7 +1,9 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NovelOS</title>
 <style>body{margin:0;background:#0b1220;color:#e7edf7;font:15px system-ui,sans-serif}header{background:#172238;padding:24px}main{max-width:1050px;margin:auto;padding:16px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}.card{background:#1b2940;border:1px solid #36455e;border-radius:14px;padding:18px;margin:12px 0}input,textarea,select{box-sizing:border-box;width:100%;padding:11px;margin:7px 0;background:#0d182a;border:1px solid #52627e;color:white;border-radius:7px}textarea{min-height:150px}button{background:#5287e7;color:white;border:0;border-radius:8px;padding:10px 14px;margin:4px;cursor:pointer}.muted{color:#b3c0d3}.chapter{border-bottom:1px solid #52627e;padding:12px 0}a{color:#acc9ff}h1{margin:0}dialog{width:min(600px,85vw);color:inherit;background:#1b2940;border:1px solid #506889;border-radius:14px}dialog::backdrop{background:#0009}dialog textarea{min-height:32vh}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
 <header><h1>NovelOS <small>本地 MVP</small></h1><p class="muted">小说管理 · 章节编辑 · 规则检查 · AI 辅助 · 发布记录 · 数据录入</p></header>
-<main><section class="card"><strong>说明</strong><p class="muted">此程序不自动登录或发布番茄小说，不会自动抓取后台数据。上传与发布状态仅为手工记录。默认仅 Windows 本机可访问。</p><div id="stats"></div></section><div class="grid"><section class="card"><h2>创建作品</h2><input id="title" placeholder="小说名称"><input id="genre" placeholder="题材"><button onclick="createBook()">创建</button><div id="books"></div></section><section class="card"><h2>章节编辑</h2><select id="book"></select><input id="number" type="number" min="1" placeholder="章节号"><input id="chapterTitle" placeholder="章节标题"><textarea id="body" placeholder="正文"></textarea><p id="count" class="muted"></p><button onclick="saveChapter()">保存章节</button><button onclick="restoreDraft()">恢复本机草稿</button>
+<main><section class="card"><strong>说明</strong><p class="muted">此程序不自动登录或发布番茄小说，不会自动抓取后台数据。上传与发布状态仅为手工记录。默认仅 Windows 本机可访问。</p><div id="stats"></div>
+<button onclick="backupNow(this)">立即备份数据库</button>
+<span id="backupInfo" role="status"></span></section><div class="grid"><section class="card"><h2>创建作品</h2><input id="title" placeholder="小说名称"><input id="genre" placeholder="题材"><button onclick="createBook()">创建</button><div id="books"></div></section><section class="card"><h2>章节编辑</h2><select id="book"></select><input id="number" type="number" min="1" placeholder="章节号"><input id="chapterTitle" placeholder="章节标题"><textarea id="body" placeholder="正文"></textarea><p id="count" class="muted"></p><button onclick="saveChapter()">保存章节</button><button onclick="restoreDraft()">恢复本机草稿</button>
 <p id="draftStatus" class="muted"></p></section></div><section class="card"><h2>AI 创作助手（需要 API Key）</h2><textarea id="prompt" placeholder="粘贴设定、已有剧情和写作要求"></textarea><button onclick="generate()">生成 / 审稿</button><hr>
 <label>从编辑器所选作品和章号开始，按上方要求连续生成并保存新草稿（1–10 章）
 <input id="amount" type="number" value="1" min="1" max="10"></label>
@@ -14,7 +16,10 @@
 <button onclick="createTask()">创建创作任务</button>
 <button id="pauseTask" hidden onclick="controlTask(queue.running,'pause')">本步后暂停</button>
 <p id="taskStatus" role="status"></p><div id="tasks"></div>
-<p id="progress" role="status"></p><span id="aiStatus" class="muted"></span><textarea id="output" placeholder="AI 结果，不自动写回正文"></textarea><button onclick="copyResult()">复制结果</button></section><section class="card"><h2>章节与发布队列</h2><div id="chapters"></div></section><section class="card"><h2>真实数据手动录入</h2><select id="metricBook"></select><input id="day" type="date"><input id="reads" type="number" min="0" placeholder="阅读量"><input id="followers" type="number" min="0" placeholder="新增追更"><input id="revenue" type="number" min="0" step="0.01" placeholder="收益"><button onclick="addMetric()">保存</button><div id="metrics"></div></section></main>
+<p id="progress" role="status"></p><span id="aiStatus" class="muted"></span><textarea id="output" placeholder="AI 结果，不自动写回正文"></textarea><button onclick="copyResult()">复制结果</button></section><section class="card"><h2>章节与发布队列</h2><div id="chapters"></div></section><section class="card"><h2>真实数据手动录入</h2><select id="metricBook" onchange="renderMetrics()"></select><input id="day" type="date"><input id="reads" type="number" min="0" placeholder="阅读量"><input id="followers" type="number" min="0" placeholder="新增追更"><input id="revenue" type="number" min="0" step="0.01" placeholder="收益"><button onclick="addMetric()">保存</button><h2>作品运营分析</h2>
+<p class="muted">录入每日增量。同日多条只计最后一次，未录入的日期不补零。横条表示每日阅读量。</p>
+<select id="period" aria-label="统计区间" onchange="renderMetrics()"><option value="7">截至最近记录的 7 天</option><option value="30">截至最近记录的 30 天</option><option value="0">全部记录</option></select>
+<div id="metrics"></div></section></main>
 <dialog id="proposal" style="width:min(960px,85vw)">
 <h2 id="proposalTitle"></h2>
 <div id="suggestions"></div>
@@ -23,9 +28,9 @@
 </dialog>
 <dialog id="memory">
 <h2 id="memoryName"></h2>
-<p class="muted">连续生成和五轮审稿会发送适用章号内的未归档记忆。伏笔的结束章为回收章。</p>
+<p class="muted">连续生成和五轮审稿会发送适用章号内的未归档记忆。伏笔的结束章为回收章。文风可填写叙事视角、语气、对白习惯和禁用词。</p>
 <form id="memoryForm">
-<select id="kind" aria-label="记忆类别"><option>人物关系</option><option>世界观</option><option>时间线</option><option>伏笔</option></select>
+<select id="kind" aria-label="记忆类别"><option>人物关系</option><option>世界观</option><option>时间线</option><option>伏笔</option><option>文风</option></select>
 <div class="grid">
 <label>起始章<input id="first" type="number" min="1" value="1" required></label>
 <label>结束章（含）<input id="last" type="number" min="1" placeholder="留空表示持续有效"></label>
@@ -37,7 +42,7 @@
 </form>
 <hr>
 <select id="filterMemory" onchange="listMemory()" aria-label="筛选记忆">
-<option>全部有效记录</option><option>人物关系</option><option>世界观</option><option>时间线</option><option>伏笔</option><option>已归档</option>
+<option>全部有效记录</option><option>人物关系</option><option>世界观</option><option>时间线</option><option>伏笔</option><option>文风</option><option>已归档</option>
 </select>
 <input id="searchMemory" placeholder="搜索记忆内容" oninput="listMemory()">
 <div id="memoryList"></div>
@@ -99,8 +104,65 @@ function render(){renderTasks();const s=state;el('stats').textContent='作品：
 el('books').innerHTML=s.books.map(b=>'<p><b>'+escapeHtml(b.title)+'</b> · '+escapeHtml(b.genre)+' · <a href="/api/export/'+b.id+'">导出 TXT</a> <button onclick="openPlan('+b.id+')">编辑大纲</button> <button onclick="openPlanner('+b.id+')">全书规划</button> <button onclick="openMemory('+b.id+')">记忆库</button></p>').join('')||'暂无作品';
 const options=s.books.map(b=>'<option value="'+b.id+'">'+escapeHtml(b.title)+'</option>').join('');
 for(const id of ['book','metricBook']){const prev=el(id).value;el(id).innerHTML=options;if(s.books.some(x=>String(x.id)===prev))el(id).value=prev}
-el('chapters').innerHTML=s.chapters.map(c=>'<div class="chapter"><b>'+escapeHtml(s.books.find(b=>b.id===c.book_id)?.title)+' · 第'+c.number+'章 '+escapeHtml(c.title)+'</b><p class="muted">状态：'+escapeHtml(c.status)+' · 汉字：'+(c.body.match(/[\u4e00-\u9fff]/g)||[]).length+'</p><p>'+escapeHtml(c.review)+'</p><button onclick="editChapter('+c.id+')">编辑</button><button onclick="showHistory('+c.id+')">历史版本 ('+(c.revision-1)+')</button><button onclick="review('+c.id+')">规则预检</button><button onclick="five('+c.id+',this)">AI 五轮审稿</button><button onclick="propose('+c.id+',false)">提取记忆</button>'+(c.ai_review?'<button onclick="propose('+c.id+',true)">生成修订稿</button>':'')+(c.ai_review?'<details><summary>查看五轮报告</summary><div style="white-space:pre-wrap">'+escapeHtml(c.ai_review)+'</div></details>':'')+'<button onclick="mark('+c.id+',\'queued\')">加入队列</button><button onclick="mark('+c.id+',\'uploaded\')">确认已上传</button><button onclick="mark('+c.id+',\'published\')">确认已发布</button></div>').join('')||'暂无章节';
-el('metrics').innerHTML=s.metrics.slice(0,15).map(x=>'<p>'+escapeHtml(x.day)+' · 阅读 '+x.reads+' · 追更 '+x.followers+' · 收益 ¥'+x.revenue+'</p>').join('')||'暂无真实数据'}
+el('chapters').innerHTML=s.chapters.map(c=>'<div class="chapter"><b>'+escapeHtml(s.books.find(b=>b.id===c.book_id)?.title)+' · 第'+c.number+'章 '+escapeHtml(c.title)+'</b><p class="muted">状态：'+escapeHtml(c.status)+' · 汉字：'+(c.body.match(/[\u4e00-\u9fff]/g)||[]).length+'</p><p>'+escapeHtml(c.review)+'</p><button onclick="editChapter('+c.id+')">编辑</button><button onclick="showHistory('+c.id+')">历史版本 ('+(c.revision-1)+')</button><button onclick="review('+c.id+')">规则预检</button><button onclick="compareStyle('+c.id+')">文风统计</button><button onclick="five('+c.id+',this)">AI 五轮审稿</button><button onclick="propose('+c.id+',false)">提取记忆</button>'+(c.ai_review?'<button onclick="propose('+c.id+',true)">生成修订稿</button>':'')+(c.ai_review?'<details><summary>查看五轮报告</summary><div style="white-space:pre-wrap">'+escapeHtml(c.ai_review)+'</div></details>':'')+'<button onclick="mark('+c.id+',\'queued\')">加入队列</button><button onclick="mark('+c.id+',\'uploaded\')">确认已上传</button><button onclick="mark('+c.id+',\'published\')">确认已发布</button></div>').join('')||'暂无章节';
+renderMetrics()}
+async function backupNow(button){
+  button.disabled=true
+  el('backupInfo').textContent='正在备份和校验…'
+  try{
+    const result=await api('backup',{})
+    el('backupInfo').textContent='已校验并保存到服务端 backups/'+result.filename
+  }catch(e){el('backupInfo').textContent=e.message}
+  finally{button.disabled=false}
+}
+async function compareStyle(id){
+  try{
+    const r=await api('style',{id})
+    alert('本章：'+(r.current||'无有效正文')+'\n'+(r.reference||'暂无同书前文')+
+      '\n统计最近三章以内的前文。按句末标点和换行分句，忽略标点和空格。')
+  }catch(e){alert(e.message)}
+}
+function renderMetrics(){
+  const book=Number(el('metricBook').value)
+  const days=new Map()
+  for(const m of state.metrics){
+    if(m.book_id===book&&!days.has(m.day)&&Number.isFinite(Date.parse(m.day)))days.set(m.day,m)
+  }
+  const box=el('metrics')
+  if(!days.size){box.textContent='本作品暂无数据';return}
+  const rows=[...days.values()].sort((a,b)=>b.day.localeCompare(a.day))
+  const period=Number(el('period').value)
+  const end=Date.parse(rows[0].day)
+  const selected=rows.filter(r=>!period||end-Date.parse(r.day)<period*86400000)
+  const sum=key=>selected.reduce((value,r)=>value+r[key],0)
+  const reads=sum('reads'), followers=sum('followers')
+  const cents=selected.reduce((value,r)=>value+Math.round(r.revenue*100),0)
+  const ratio=reads?(100*followers/reads).toFixed(2)+'%':'暂无'
+  box.replaceChildren()
+  const info=document.createElement('p')
+  info.textContent='截至 '+rows[0].day+' · 有记录 '+selected.length+' 天 · 新增追更 / 阅读量 '+ratio
+  box.append(info)
+  const totals=document.createElement('h3')
+  totals.textContent='阅读 '+reads+' · 新增追更 '+followers+' · 收益 ¥'+(cents/100).toFixed(2)
+  box.append(totals)
+  const max=selected.reduce((v,r)=>Math.max(v,r.reads),1)
+  const list=document.createElement('div')
+  list.style.maxHeight='350px'
+  list.style.overflow='auto'
+  for(const r of selected){
+    const line=document.createElement('p')
+    line.textContent=r.day+' · 阅读 '+r.reads+' · 新增追更 '+r.followers+' · ¥'+r.revenue.toFixed(2)
+    const bar=document.createElement('progress')
+    bar.max=max
+    bar.value=r.reads
+    bar.style.width='100%'
+    bar.setAttribute('aria-label',r.day+' 阅读量')
+    line.append(bar)
+    list.append(line)
+  }
+  box.append(list)
+}
+
 function createBook(){run(()=>api('books',{title:el('title').value,genre:el('genre').value}))}
 let memoryBook, currentMemory
 function openMemory(id){
@@ -380,7 +442,10 @@ function fillEditor(c,content){
 }
 function review(id){run(()=>api('review',{id}))}
 function mark(id,status){let confirmed=false;if(['uploaded','published'].includes(status)){confirmed=confirm('确认已经在番茄后台实际'+(status==='published'?'发布':'上传')+'？这里只记录状态，不会自动上传。');if(!confirmed)return}run(()=>api('status',{id,status,confirmed}))}
-function addMetric(){run(()=>api('metrics',{book_id:el('metricBook').value,day:el('day').value,reads:el('reads').value,followers:el('followers').value,revenue:el('revenue').value}))}
+function addMetric(){
+  if(state.metrics.some(m=>m.book_id===Number(el('metricBook').value)&&m.day===el('day').value)&&
+    !confirm('当天已有记录。保留旧记录，统计改用本次数据？'))return
+  run(()=>api('metrics',{book_id:el('metricBook').value,day:el('day').value,reads:el('reads').value,followers:el('followers').value,revenue:el('revenue').value}))}
 async function generate(){el('aiStatus').textContent='请求中…';try{const r=await api('ai',{prompt:el('prompt').value});el('output').value=r.text;el('aiStatus').textContent='完成：'+r.model}catch(e){el('aiStatus').textContent=e.message}}
 function copyResult(){navigator.clipboard.writeText(el('output').value).catch(()=>alert('复制失败，请手动复制'))}
 function count(){el('count').textContent='汉字数：'+(el('body').value.match(/[\u4e00-\u9fff]/g)||[]).length}

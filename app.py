@@ -1,3 +1,8 @@
+import argparse
+import shutil
+from contextlib import closing
+import math
+from datetime import date, datetime
 import threading
 import re
 import json, sqlite3, os, urllib.request, urllib.error, base64, hmac
@@ -6,6 +11,44 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / "novelos.db"
+
+def snapshot(source, target):
+    """Create a new verified SQLite copy without writing to the source."""
+    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as src:
+        src.execute("SELECT id,title FROM books LIMIT 0")
+        src.execute("SELECT book_id,number,body FROM chapters LIMIT 0")
+        with target.open("xb"):
+            pass
+        with closing(sqlite3.connect(target)) as dest:
+            src.backup(dest)
+            if dest.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise ValueError("数据库完整性检查失败，请保留原文件")
+
+
+def backup_database():
+    folder = DB.parent / "backups"
+    folder.mkdir(exist_ok=True, mode=0o700)
+    target = folder / datetime.now().strftime("novelos-%Y%m%d-%H%M%S-%f.db")
+    snapshot(DB, target)
+    return target
+
+
+def startup():
+    if DB.exists() and DB.stat().st_size:
+        print("Database backup created:", backup_database())
+    init()
+
+
+def restore_copy(source):
+    if not source.is_file():
+        raise ValueError("找不到备份文件")
+    folder = DB.parent / "backups" / datetime.now().strftime("restored-%Y%m%d-%H%M%S-%f")
+    folder.mkdir(parents=True, mode=0o700)
+    snapshot(source, folder / "novelos.db")
+    for name in ("app.py", "index.html"):
+        shutil.copyfile(ROOT / name, folder / name)
+    return folder
+
 
 def db():
     conn = sqlite3.connect(DB)
@@ -90,7 +133,7 @@ def save_memory(c, data):
     kind, note = data["kind"], data["note"]
     start, end = data["start"], data.get("end")
     archived = data.get("archived", False)
-    if kind not in ("人物关系", "世界观", "时间线", "伏笔") or type(archived) is not bool:
+    if kind not in ("人物关系", "世界观", "时间线", "伏笔", "文风") or type(archived) is not bool:
         raise ValueError("记忆类型或归档状态无效")
     if not isinstance(note, str) or not 1 <= len(note.strip()) <= 1000:
         raise ValueError("请输入 1–1000 字的记忆")
@@ -278,6 +321,31 @@ summary 最多 3000 字，volumes 必须恰好 {count} 条，每条 500 字以�
         return {"notes": notes, "coverage": coverage(c, plan)}
 
 
+def style_stats(body):
+    paragraphs = [p.strip() for p in body.splitlines() if p.strip()]
+    sentences = [s for s in re.split(r"[。！？!?…\n]+", body) if re.search(r"[\w]", s)]
+    chars = len(re.findall(r"[\w]", body))
+    if not paragraphs or not sentences:
+        return ""
+    return f"平均句长{chars/len(sentences):.1f}字，平均段长{chars/len(paragraphs):.1f}字"
+
+
+def style_reference(c, book, number):
+    rows = c.execute("""SELECT body FROM chapters WHERE book_id=? AND number<?
+        AND trim(body)<>'' ORDER BY number DESC LIMIT 3""", (book, number))
+    stats = style_stats("\n".join(r[0] for r in rows))
+    return f"本书最近前文章节统计：{stats}。仅作节奏参考，优先遵守文风要求。" if stats else ""
+
+
+CHECKS = (
+    "检查时间顺序、空间移动、因果和角色所知信息。逐项引用冲突双方的原文或设定，区分留白与矛盾。",
+    "对照人物关系、动机与已知事实核查行为、称谓和对白。解释是否有足够的转变铺垫。",
+    "检查冲突升级、重复场景和转折的铺垫。",
+    "结合文风要求与前文检查叙事视角、用词和句段节奏。统计差异不能单独作为扣分依据。",
+    "核对伏笔回收章号和悬念，避免提前揭晓。",
+)
+
+
 def generate_chapter(book_id, number, prompt, task=None):
     if not 1 <= number <= 9007199254740991 or len(prompt) > 12000:
         raise ValueError("请检查章号和写作要求（最多 12000 字符）")
@@ -291,10 +359,12 @@ def generate_chapter(book_id, number, prompt, task=None):
                              (book_id, number - 1)).fetchone()
         memory = memory_context(c, book_id, number)
         plan = plan_context(c, book_id, number)
+        style = style_reference(c, book_id, number)
     context = previous["title"] + "\n" + previous["body"][-8000:] if previous else "无"
     result = ask(f"""为《{book['title']}》创作第{number}章，题材：{book['genre']}
 大纲：{book['outline']}
 {plan}
+{style}
 本章有效记忆（保持设定一致）：{memory}
 前章末尾：{context}
 写作要求：{prompt}
@@ -321,6 +391,7 @@ def review_five(cid, task=None):
                          (row["book_id"], row["number"] - 1)).fetchone()
         memory = memory_context(c, row["book_id"], row["number"])
         plan = plan_context(c, row["book_id"], row["number"])
+        style = style_reference(c, row["book_id"], row["number"])
     partial = json.loads(task["payload"]) if task else {}
     reports, scores = partial.get("reports", []), partial.get("scores", [])
     if task and (row["revision"] != task["revision"] or row["ai_review"]):
@@ -329,7 +400,9 @@ def review_five(cid, task=None):
         if i <= len(reports):
             continue
         heading = f"第{i}轮 · {focus}"
-        prompt = f"""审稿{heading}。第一行严格写“评分：整数/100”，按本轮维度打 0 到 100 分，90 以上表示仅需微调，60 以下需重写。指出具体原文、问题和修改建议，无问题请说明。避免重复前轮意见。
+        comparison = f"{style} 本章统计：{style_stats(row['body'])}" if i == 4 else ""
+        prompt = f"""审稿{heading}。第一行严格写“评分：整数/100”，按本轮维度打 0 到 100 分，90 以上表示仅需微调，60 以下需重写。指出具体原文、问题和修改建议，无问题请说明。避免重复前轮意见。证据不足时标记待核实，不编造设定。
+{CHECKS[i-1]}{comparison}
 {plan}
 请结合第{row['number']}章有效记忆检查设定冲突：{memory}
 前章末尾：{prev['body'][-2000:] if prev else '无'}
@@ -701,6 +774,19 @@ class App(BaseHTTPRequestHandler):
             return self.reply({"error": "JSON required"}, 415)
         try:
             path, data = urlparse(self.path).path, self.payload()
+            if path == "/api/backup":
+                try:
+                    filename = backup_database().name
+                except (OSError, sqlite3.Error, ValueError):
+                    return self.reply({"error": "备份失败，检查磁盘空间、权限和数据库完整性"}, 500)
+                return self.reply({"filename": filename})
+            if path == "/api/style":
+                with db() as c:
+                    row = c.execute("SELECT * FROM chapters WHERE id=?", (int(data["id"]),)).fetchone()
+                    if not row:
+                        raise ValueError("章节不存在")
+                    return self.reply({"current": style_stats(row["body"]),
+                        "reference": style_reference(c, row["book_id"], row["number"])})
             if path == "/api/planning":
                 return self.reply(planning(data))
             if path == "/api/task":
@@ -799,7 +885,9 @@ class App(BaseHTTPRequestHandler):
                     book_id = int(data["book_id"])
                     day = str(data["day"])
                     reads, followers, revenue = int(data.get("reads", 0)), int(data.get("followers", 0)), float(data.get("revenue", 0))
-                    if book_id < 1 or not day or min(reads, followers, revenue) < 0:
+                    if (date.fromisoformat(day).isoformat() != day or not math.isfinite(revenue)
+                            or min(reads, followers, revenue) < 0 or not c.execute(
+                                "SELECT 1 FROM books WHERE id=?", (book_id,)).fetchone()):
                         raise ValueError("数据格式不正确")
                     c.execute("INSERT INTO metrics(book_id,day,reads,followers,revenue,source) VALUES(?,?,?,?,?,?)",
                               (book_id, day, reads, followers, revenue, "manual"))
@@ -812,7 +900,13 @@ class App(BaseHTTPRequestHandler):
             return self.reply({"error": str(error)}, 400)
 
 if __name__ == "__main__":
-    init()
-    print("NovelOS http://127.0.0.1:8765", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", 8765), App).serve_forever()
-
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--restore", type=Path, help="从可信备份创建独立副本")
+    args = parser.parse_args()
+    if args.restore:
+        print("Restored copy:", restore_copy(args.restore))
+    else:
+        startup()
+        port = 8766 if ROOT.name.startswith("restored-") else 8765
+        print(f"NovelOS http://127.0.0.1:{port}", flush=True)
+        ThreadingHTTPServer(("127.0.0.1", port), App).serve_forever()

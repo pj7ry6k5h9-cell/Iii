@@ -11,6 +11,16 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 
 class NovelOSSmokeTest(unittest.TestCase):
+    def test_metric_validation(self):
+        self.request("POST", "/api/books", {"title": "运营"})
+        book = self.request("GET", "/api/state")[1]["books"][0]
+        data = dict(book_id=book["id"], day="2026-02-28", reads=20, followers=3, revenue=0.12)
+        for invalid in [dict(day="2026-02-30"), dict(book_id=-1), dict(revenue="NaN"),
+                        dict(revenue="Infinity"), dict(reads=-3)]:
+            self.assertEqual(self.request("POST", "/api/metrics", {**data, **invalid})[0], 400)
+        self.assertEqual(self.request("POST", "/api/metrics", data)[0], 200)
+        self.assertEqual(self.request("POST", "/api/backup", {})[0], 200)
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
