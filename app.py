@@ -1,4 +1,4 @@
-import json, sqlite3, os, urllib.request, urllib.error
+import json, sqlite3, os, urllib.request, urllib.error, base64, hmac
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
@@ -22,10 +22,24 @@ def init():
         """)
 
 class App(BaseHTTPRequestHandler):
+    def authorized(self):
+        password = os.getenv("NOVELOS_ACCESS_PASSWORD", "")
+        if not password:
+            return True
+        expected = "Basic " + base64.b64encode(("novelos:" + password).encode()).decode()
+        if hmac.compare_digest(self.headers.get("Authorization", ""), expected):
+            return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="NovelOS"')
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        return False
+
     def reply(self, obj, status=200):
         raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -37,6 +51,7 @@ class App(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(size)) if size else {}
 
     def do_GET(self):
+        if not self.authorized(): return
         path = urlparse(self.path).path
         if path == "/":
             raw = (ROOT / "index.html").read_bytes()
@@ -74,11 +89,17 @@ class App(BaseHTTPRequestHandler):
         self.reply({"error": "Not found"}, 404)
 
     def do_POST(self):
+        if not self.authorized(): return
+        origin = self.headers.get("Origin")
+        if origin and urlparse(origin).netloc != self.headers.get("Host"):
+            return self.reply({"error": "Cross-origin request rejected"}, 403)
+        if self.headers.get_content_type() != "application/json":
+            return self.reply({"error": "JSON required"}, 415)
         try:
             path, data = urlparse(self.path).path, self.payload()
             if path == "/api/ai":
                 key = os.getenv("NOVELOS_API_KEY", "")
-                if not key:
+                if not key or key == "YOUR_API_KEY_HERE":
                     raise ValueError("请先配置 NOVELOS_API_KEY")
                 prompt = str(data.get("prompt", "")).strip()
                 if not 0 < len(prompt) <= 12000:
@@ -110,6 +131,11 @@ class App(BaseHTTPRequestHandler):
                     book_id, number = int(data["book_id"]), int(data["number"])
                     if number < 1:
                         raise ValueError("章节号必须大于零")
+                    if not c.execute("SELECT id FROM books WHERE id=?", (book_id,)).fetchone():
+                        raise ValueError("作品不存在")
+                    existing = c.execute("SELECT id,status FROM chapters WHERE book_id=? AND number=?", (book_id, number)).fetchone()
+                    if existing and (existing["status"] in ("published","uploaded") or data.get("replace") is not True):
+                        raise ValueError("已有章节受到保护；已上传或发布章节不能覆盖，其他章节需明确确认替换")
                     c.execute("""INSERT INTO chapters(book_id,number,title,body) VALUES(?,?,?,?)
                         ON CONFLICT(book_id,number) DO UPDATE SET title=excluded.title,body=excluded.body,status='draft',review=''""",
                         (book_id, number, str(data.get("title", "未命名")), str(data.get("body", ""))))
@@ -154,3 +180,4 @@ if __name__ == "__main__":
     init()
     print("NovelOS http://127.0.0.1:8765", flush=True)
     ThreadingHTTPServer(("127.0.0.1", 8765), App).serve_forever()
+
