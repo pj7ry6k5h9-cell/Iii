@@ -53,6 +53,8 @@ class NovelOSSmokeTest(unittest.TestCase):
         self.assertEqual(self.request("POST","/api/chapters",{
             "book_id":book["id"],"number":1,"title":"测试章","body":"测试正文"})[0],200)
         chapter = self.request("GET","/api/state")[1]["chapters"][0]
+        self.assertEqual(self.request("POST","/api/chapters",{
+            "book_id":book["id"],"number":1,"title":"误覆盖","body":"其他内容"})[0],400)
         self.assertEqual(self.request("POST","/api/review",{"id":chapter["id"]})[0],200)
         self.assertEqual(self.request("GET","/api/state")[1]["chapters"][0]["status"],"needs_revision")
         self.assertEqual(self.request("POST","/api/status",{"id":chapter["id"],"status":"published"})[0],400)
@@ -61,3 +63,4 @@ class NovelOSSmokeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
