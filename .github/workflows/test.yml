@@ -21,3 +21,13 @@ jobs:
       - name: Service smoke tests
         run: python -m unittest -v
 
+      - name: Verify Windows x64 embedded installation and upgrade
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'novelos-runtime.zip'
+          $env:NOVELOS_TEST_RUNTIME = Join-Path $env:RUNNER_TEMP 'novelos-runtime'
+          Invoke-WebRequest 'https://www.python.org/ftp/python/3.13.12/python-3.13.12-embed-amd64.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '76f238f606250c87c6beac75dccd35ee99070a13490555936abb6cb64ecce3d0') { throw 'Invalid runtime' }
+          Expand-Archive $zip $env:NOVELOS_TEST_RUNTIME
+          python -m unittest -v test_windows_setup

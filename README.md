@@ -130,3 +130,11 @@
 安装 Python 3.10 或更高版本，解压受信任的源码包，双击 `install_windows.bat`。安装脚本使用标准库，无需管理员权限或联网下载依赖。首次安装按回车使用 `%LOCALAPPDATA%\NovelOS`。以后可双击安装目录中的 `start_safe.bat`。
 
 升级前请先备份数据库并停止服务。从新版解压目录运行安装脚本，输入旧版 NovelOS 所在目录。程序仅替换 app.py、index.html、run_safe.py、start_safe.bat 和 README.md，旧程序文件保存在 backups/program-时间戳 目录。数据库、配置和已有备份不会由安装脚本替换。升级后首次启动会先备份现有数据库再执行表结构升级。
+
+## Windows 64 位免预装 Python
+
+下载开发分支 ZIP，右键“全部解压”，双击 `install_windows64.bat`。适用于 Windows 10/11 x64，需要联网下载并校验 Python 官方嵌入式运行时（约 10.4 MB）。不修改系统 Python 或 PATH。
+
+- 首次安装按回车，默认位置为 `%LOCALAPPDATA%\NovelOS`。升级请先备份并关闭旧服务，输入已有 novelos.db 的目录。安装程序不会搬迁其他目录的数据。
+- 安装后自动打开 `NovelOS.bat`。按 1 离线写作，或按 2 在本机配置 AI 和访问密码。浏览器访问 http://127.0.0.1:8765 ，使用期间保留服务窗口。按 Ctrl+C 停止。
+- 日后从安装目录双击 `NovelOS.bat`。每次升级使用独立的运行时目录，旧运行时会保留。
