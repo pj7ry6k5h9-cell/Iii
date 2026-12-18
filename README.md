@@ -30,3 +30,11 @@
 
 ## 进度
 这是本地 MVP，不是完成的云端小说自动运营闭环。
+
+
+## 安全启动与手机访问
+- 推荐双击 start_safe.bat；启动前以 SQLite backup API 备份现有数据库，不替换原文件。提示输入的 API Key 和访问密码只保存在本次进程，关闭服务后失效。
+- 选用至少 12 位 ASCII 访问密码；若不设置密码，只能作本机试用。已有章节需要明确确认才能替换，已上传或发布的章节禁止覆盖。
+- Windows 与 iPhone 分别安装官方 Tailscale 客户端，登录同一私人 tailnet，并在其访问策略中仅允许自己的设备访问。Windows 保持 NovelOS 运行且启用访问密码。
+- 在 Windows 管理员终端手动执行 tailscale serve 8765（官方文档 https://tailscale.com/docs/reference/tailscale-cli/serve ），按提示启用 HTTPS，使用输出的 HTTPS 地址从已连接 Tailscale 的 iPhone Safari 访问。用户名 novelos，密码是启动时设置的访问密码。切勿使用 Funnel 或公网端口转发。
+- 手机和电脑访问同一数据库，不是离线复制同步。实践中的代理、手机和真实 API 调用尚需用户设备验证。
