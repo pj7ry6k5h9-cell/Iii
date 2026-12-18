@@ -42,6 +42,43 @@
 <input id="searchMemory" placeholder="搜索记忆内容" oninput="listMemory()">
 <div id="memoryList"></div>
 </dialog>
+<dialog id="planner" style="width:min(860px,85vw)">
+<h2 id="plannerTitle"></h2>
+<fieldset id="planControls" style="border:0;padding:0;min-width:0">
+<p class="muted">保存的规划用于生成、审稿和修稿。作者原有大纲仍然保留。可手填，也可用 AI 预览后修改。</p>
+<details id="oldPlans"><summary>历史规划与细纲</summary>
+<select id="oldPlan" aria-label="选择历史规划"></select>
+<button onclick="planAction('restore')">恢复所选规划和细纲</button></details>
+<div class="grid">
+<label>全书目标字数<input type="number" id="totalWords" min="1" max="100000000"></label>
+<label>每章参考字数<input type="number" id="chapterWords" min="1" max="100000"></label>
+<label>卷数<input type="number" id="volumeCount" min="1" max="30"></label>
+</div>
+<p id="allocation"></p>
+<textarea id="idea" maxlength="3000" placeholder="创意、主角目标、读者期待（仅用于本次 AI 规划）"></textarea>
+<button onclick="planAction('preview')">AI 规划全书</button>
+<label style="display:block">全书主线<textarea id="story" maxlength="3000"></textarea></label>
+<div id="volumes"></div>
+<button onclick="planAction('save')">确认保存全书规划</button>
+<section id="detailTools">
+<h3>章节细纲</h3>
+<p id="detailInfo"></p>
+<progress id="detailBar" style="width:100%"></progress>
+<button id="nextGap" onclick="nextGap()">定位下一批空缺</button>
+<div class="grid">
+<label>起始章<input id="detailStart" type="number" min="1"></label>
+<label>本批章数<input id="detailCount" type="number" min="1" max="10"></label>
+</div>
+<button onclick="planAction('read_details')">读取细纲</button>
+<button onclick="planAction('details')">AI 预览本批细纲</button>
+<div id="detailsList"></div>
+<button id="saveDetails" onclick="planAction('save_details')">确认保存本批细纲</button>
+<button onclick="useBatch()">带入创作任务</button>
+</section>
+<button onclick="el('planner').close()">关闭</button>
+</fieldset>
+<p role="status" id="plannerMessage"></p>
+</dialog>
 <dialog id="plan">
 <h2 id="planName"></h2>
 <p>填写故事主线、人物设定和伏笔。连续生成时会将已保存的大纲发送给模型。</p>
@@ -59,7 +96,7 @@ async function api(path,data){const r=await fetch('/api/'+path,{method:'POST',he
 async function run(fn){try{await fn();await load()}catch(e){alert(e.message)}}
 async function load(){const r=await fetch('/api/state');state=await r.json();render()}
 function render(){renderTasks();const s=state;el('stats').textContent='作品：'+s.books.length+' · 章节：'+s.chapters.length+' · 待发布：'+s.chapters.filter(x=>x.status==='queued').length;
-el('books').innerHTML=s.books.map(b=>'<p><b>'+escapeHtml(b.title)+'</b> · '+escapeHtml(b.genre)+' · <a href="/api/export/'+b.id+'">导出 TXT</a> <button onclick="openPlan('+b.id+')">编辑大纲</button> <button onclick="openMemory('+b.id+')">记忆库</button></p>').join('')||'暂无作品';
+el('books').innerHTML=s.books.map(b=>'<p><b>'+escapeHtml(b.title)+'</b> · '+escapeHtml(b.genre)+' · <a href="/api/export/'+b.id+'">导出 TXT</a> <button onclick="openPlan('+b.id+')">编辑大纲</button> <button onclick="openPlanner('+b.id+')">全书规划</button> <button onclick="openMemory('+b.id+')">记忆库</button></p>').join('')||'暂无作品';
 const options=s.books.map(b=>'<option value="'+b.id+'">'+escapeHtml(b.title)+'</option>').join('');
 for(const id of ['book','metricBook']){const prev=el(id).value;el(id).innerHTML=options;if(s.books.some(x=>String(x.id)===prev))el(id).value=prev}
 el('chapters').innerHTML=s.chapters.map(c=>'<div class="chapter"><b>'+escapeHtml(s.books.find(b=>b.id===c.book_id)?.title)+' · 第'+c.number+'章 '+escapeHtml(c.title)+'</b><p class="muted">状态：'+escapeHtml(c.status)+' · 汉字：'+(c.body.match(/[\u4e00-\u9fff]/g)||[]).length+'</p><p>'+escapeHtml(c.review)+'</p><button onclick="editChapter('+c.id+')">编辑</button><button onclick="showHistory('+c.id+')">历史版本 ('+(c.revision-1)+')</button><button onclick="review('+c.id+')">规则预检</button><button onclick="five('+c.id+',this)">AI 五轮审稿</button><button onclick="propose('+c.id+',false)">提取记忆</button>'+(c.ai_review?'<button onclick="propose('+c.id+',true)">生成修订稿</button>':'')+(c.ai_review?'<details><summary>查看五轮报告</summary><div style="white-space:pre-wrap">'+escapeHtml(c.ai_review)+'</div></details>':'')+'<button onclick="mark('+c.id+',\'queued\')">加入队列</button><button onclick="mark('+c.id+',\'uploaded\')">确认已上传</button><button onclick="mark('+c.id+',\'published\')">确认已发布</button></div>').join('')||'暂无章节';
@@ -135,6 +172,145 @@ el('memoryForm').onsubmit=event=>{
     archived:Boolean(currentMemory?.archived)},el('saveMemory'),true)
 }
 let planBook, historyChapter, versions, editing
+let planningBook, blueprint, batchRange
+function planInputs(){
+  return {total:Number(el('totalWords').value),size:Number(el('chapterWords').value),count:Number(el('volumeCount').value)}
+}
+function planFields(container,labels,values){
+  const box=el(container)
+  box.replaceChildren()
+  labels.forEach((title,i)=>{
+    const label=document.createElement('label'), field=document.createElement('textarea')
+    field.maxLength=1500
+    field.style.minHeight='95px'
+    field.value=values[i]||''
+    label.append(title,field)
+    box.append(label)
+  })
+}
+function fieldValues(id){
+  return [...el(id).querySelectorAll('textarea')].map(x=>x.value)
+}
+function allocate(values=fieldValues('volumes')){
+  const {total,size,count}=planInputs()
+  const chapters=Math.ceil(total/size)
+  if(![total,size,count].every(x=>Number.isInteger(x)&&x>0)||count>Math.min(30,chapters)){
+    el('allocation').textContent='请输入正整数，卷数不能超过章数或 30。'
+    return
+  }
+  el('allocation').textContent='共 '+chapters+' 章，每章约 '+Math.round(total/chapters)+' 字'
+  const labels=Array.from({length:count},(_,i)=>'第 '+(i+1)+' 卷 · 第 '+(Math.floor(i*chapters/count)+1)+'–'+Math.floor((i+1)*chapters/count)+' 章')
+  planFields('volumes',labels,values)
+}
+for(const id of ['totalWords','chapterWords','volumeCount'])el(id).onchange=()=>allocate()
+let gap
+function updateCoverage(stats){
+  gap=stats
+  el('detailInfo').textContent='当前规划已保存细纲 '+stats.completed+' / '+stats.count+' 章 · 每批最多 10 章'
+  el('detailBar').max=stats.count
+  el('detailBar').value=stats.completed
+  el('nextGap').disabled=!stats.n
+}
+function nextGap(){
+  if(!gap.n)return
+  if(batchRange&&JSON.stringify(fieldValues('detailsList'))!==JSON.stringify(batchRange.previous)&&
+    !confirm('这会替换未保存的细纲预览，继续？'))return
+  el('detailStart').value=gap.start
+  el('detailCount').value=gap.n
+  planAction('read_details')
+}
+function showBlueprint({plan,history,coverage}){
+  el('oldPlans').hidden=!history.length
+  el('oldPlans').open=false
+  el('oldPlan').replaceChildren(...history.map(v=>new Option('#'+v.id+' · '+v.total+'字 · '+v.title,v.id)))
+  blueprint=plan
+  el('totalWords').value=plan?.total??300000
+  el('chapterWords').value=plan?.size??3000
+  el('volumeCount').value=plan?.volumes.length??5
+  el('story').value=plan?.summary??''
+  allocate(plan?.volumes||[])
+  el('detailTools').hidden=!plan
+  el('detailsList').replaceChildren()
+  el('saveDetails').hidden=true
+  batchRange=null
+  if(plan){
+    updateCoverage(coverage)
+    el('detailStart').value=coverage.n?coverage.start:1
+    el('detailCount').value=coverage.n||Math.min(10,coverage.count)
+  }
+}
+async function openPlanner(id){
+  try{
+    const result=await api('planning',{book_id:id,action:'read'})
+    planningBook=id
+    el('plannerTitle').textContent=state.books.find(b=>b.id===id).title+' · 全书规划'
+    el('idea').value=''
+    el('plannerMessage').textContent=''
+    showBlueprint(result)
+    el('planner').showModal()
+  }catch(e){alert(e.message)}
+}
+function batchParams(){
+  return {start:Number(el('detailStart').value),n:Number(el('detailCount').value)}
+}
+function useBatch(){
+  const {start,n}=batchParams()
+  if(!Number.isInteger(start)||!Number.isInteger(n)||start<1||n<1||n>10||start+n-1>Math.ceil(blueprint.total/blueprint.size))return alert('请检查章号范围')
+  if(!confirm('将作品和章号带入编辑器，仅使用已保存规划。请先保存编辑区的草稿。继续？'))return
+  if((el('body').value||el('chapterTitle').value)&&!confirm('将清空当前编辑框，未保存的修改可能丢失。确认切换？'))return
+  el('body').value=''
+  el('chapterTitle').value=''
+  editing=null
+  count()
+  el('book').value=planningBook
+  el('number').value=start
+  el('amount').value=n
+  el('planner').close()
+  draftHint()
+  el('threshold').scrollIntoView({block:'center'})
+}
+async function planAction(action){
+  const request={action,book_id:planningBook,plan_id:blueprint?.id||0}
+  const msg=el('plannerMessage')
+  if(action==='restore'){
+    if(!confirm('恢复该版规划和细纲？当前已保存版本将保留在历史记录中。'))return
+    Object.assign(request,{source:Number(el('oldPlan').value),confirmed:true})
+  }else if(action==='preview'||action==='save'){
+    Object.assign(request,planInputs(),{idea:el('idea').value,summary:el('story').value,volumes:fieldValues('volumes')})
+    if(action==='preview'&&!confirm('将书名、题材、大纲和创意发送给模型一次。结果会替换当前预览，继续？'))return
+    if(action==='save'){
+      if(!confirm('启用新规划？原规划与细纲将留在数据库，新规划需要另填细纲。正文保持不变。'))return
+      request.confirmed=true
+    }
+  }else{
+    Object.assign(request,batchParams())
+    if(action==='save_details'){
+      if(!batchRange||request.start!==batchRange.start||request.n!==batchRange.n)return alert('章号已改变，请重新读取')
+      if(!confirm('确认保存此批细纲并替换对应章号的旧细纲？'))return
+      Object.assign(request,{previous:batchRange.previous,notes:fieldValues('detailsList'),confirmed:true})
+    }else if(action==='details'&&!confirm('将作品大纲、已保存规划、前章和本批已有细纲发送给模型一次。结果会替换本批预览，继续？'))return
+  }
+  el('planControls').disabled=true
+  msg.textContent='处理中…'
+  try{
+    if(action==='details')request.previous=(await api('planning',{...request,action:'read_details'})).notes
+    const result=await api('planning',request)
+    if(action==='preview'){
+      el('story').value=result.summary
+      allocate(result.volumes)
+    }else if(action==='save'||action==='restore'){
+      showBlueprint(await api('planning',{book_id:planningBook,action:'read'}))
+    }else{
+      if(result.coverage)updateCoverage(result.coverage)
+      batchRange={start:request.start,n:request.n,previous:request.previous&&action==='details'?request.previous:result.notes}
+      planFields('detailsList',result.notes.map((_,i)=>'第 '+(request.start+i)+' 章'),result.notes)
+      el('saveDetails').hidden=false
+    }
+    msg.textContent=(action.startsWith('save')||action==='restore')?'已保存':action==='read_details'?'已读取':'预览完成，尚未保存'
+  }catch(e){msg.textContent=e.message;alert(e.message)}
+  finally{el('planControls').disabled=false}
+}
+el('planner').oncancel=e=>{if(el('planControls').disabled)e.preventDefault()}
 function openPlan(id){
   planBook=state.books.find(b=>b.id===id)
   el('planName').textContent=planBook.title+' · 作品大纲'
@@ -214,7 +390,7 @@ async function batchWrite(){
   const amount=Number(el('amount').value), prompt=el('prompt').value
   if(!book_id||!Number.isSafeInteger(start)||start<1||!Number.isInteger(amount)||amount<1||amount>10)
     return alert('请选择作品、填写正整数起始章号和 1–10 章的生成数量')
-  if(!confirm('将发送作品设定、有效记忆、前章末尾及写作要求给 AI，最多调用 '+amount+' 次。遇到已有章节停止。继续？'))return
+  if(!confirm('将发送作品设定与规划、有效记忆、前章末尾及写作要求给 AI，最多调用 '+amount+' 次。遇到已有章节停止。继续？'))return
   stopping=false
   el('batch').disabled=true
   el('stop').disabled=false
@@ -317,7 +493,7 @@ async function watchQueue(){
 async function controlTask(id,action){
   const t=state.tasks.find(t=>t.id===id)
   if(!t)return
-  if(action==='start'&&!confirm('加入后台队列，关闭页面后仍会运行至下一处作者确认。将向模型发送作品设定、要求、正文、有效记忆和审稿意见。每章最多 8 次调用，重试另计。继续？'))return
+  if(action==='start'&&!confirm('加入后台队列，关闭页面后仍会运行至下一处作者确认。将向模型发送作品设定与规划、要求、正文、有效记忆和审稿意见。每章最多 8 次调用，重试另计。继续？'))return
   try{
     await api('queue',{id,version:t.version,action,confirmed:true})
     await refreshQueue()
@@ -327,7 +503,7 @@ async function propose(id,revise,task=null){
   const c=state.chapters.find(x=>x.id===id)
   const action=revise?'生成修订稿':'提取记忆'
   if(task&&c.revision!==task.revision)return alert('章节已变更，请结束任务并核对正文')
-  if(!task&&!confirm(action+'将向模型发送已保存正文、有效记忆'+(revise?'和五轮报告':'')+'，调用一次。继续？'))return
+  if(!task&&!confirm(action+'将向模型发送已保存正文、有效记忆'+(revise?'、规划和五轮报告':'')+'，调用一次。继续？'))return
   const dialog=el('proposal'), content=el('suggestions'), apply=el('applyProposal')
   el('proposalTitle').textContent='第'+c.number+'章 · '+c.title+' · '+action
   content.textContent='正在请求模型…'
@@ -402,7 +578,7 @@ async function propose(id,revise,task=null){
   }catch(e){if(dialog.request===request)content.textContent=e.message}
 }
 async function five(id,button){
-  if(!confirm('将发送已保存的正文、有效记忆和前章末尾给 AI，调用五次。成功后更新审稿报告，继续？'))return
+  if(!confirm('将发送已保存的正文、有效记忆、规划和前章末尾给 AI，调用五次。成功后更新审稿报告，继续？'))return
   button.disabled=true
   button.textContent='审稿中…'
   try{await api('review-five',{id});await load()}

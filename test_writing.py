@@ -8,6 +8,72 @@ import app
 
 
 class WritingTest(unittest.TestCase):
+    def test_plan_gaps(self):
+        pid = self.blueprint()["id"]
+        def save(first, n):
+            return self.blueprint(action="save_details", plan_id=pid, start=first, n=n,
+                                  previous=[""]*n, notes=["已规划"]*n)["coverage"]
+        self.assertEqual(save(3, 1), dict(completed=1, count=4, start=1, n=2))
+        self.assertEqual(self.blueprint(plan_id=pid)["id"], pid)
+        self.assertEqual(save(1, 2)["start"], 4)
+        self.assertEqual(save(4, 1)["n"], 0)
+
+    def blueprint(self, **options):
+        data = dict(action="save", book_id=1, plan_id=0, total=10001, size=3000,
+                    count=2, summary="主线", volumes=["初遇", "重逢"], confirmed=True)
+        return app.planning({**data, **options})
+
+    @patch("app.ask")
+    def test_plan_preview_and_validation(self, ask):
+        self.assertEqual(app.distribution(10001, 3000, 2), [(1, 2), (3, 4)])
+        ask.return_value = '{"summary":"主线","volumes":["第一卷","第二卷"]}'
+        self.assertEqual(self.blueprint(action="preview")["summary"], "主线")
+        self.assertIsNone(self.blueprint(action="read")["plan"])
+        ask.return_value = '{"summary":"主线","volumes":["第一卷"]}'
+        for invalid in [dict(action="preview"), dict(confirmed=False), dict(size=0),
+                        dict(count=5), dict(volumes=["", "第二卷"])]:
+            with self.assertRaises(ValueError):
+                self.blueprint(**invalid)
+        self.assertIsNone(self.blueprint(action="read")["plan"])
+
+    @patch("app.ask")
+    def test_chapter_plan_scope(self, ask):
+        pid = self.blueprint()["id"]
+        params = dict(book_id=1, plan_id=pid, start=2, n=2, previous=["", ""])
+        ask.return_value = '{"notes":["过桥","登岛"]}'
+        result = app.planning(dict(params, action="details"))
+        self.assertEqual(app.planning(dict(params, action="read_details"))["notes"], ["", ""])
+        save = dict(params, action="save_details", confirmed=True, **result)
+        app.planning(save)
+        for invalid in [save, dict(save, start=4), dict(save, notes=["一条"], previous=result["notes"])]:
+            with self.assertRaises(ValueError):
+                app.planning(invalid)
+        with app.db() as c:
+            self.assertIn("2501字", app.plan_context(c, 1, 1))
+            self.assertIn("2500字", app.plan_context(c, 1, 2))
+            self.assertEqual(app.plan_context(c, 1, 5), "")
+            self.assertEqual(app.plan_context(c, 2, 2), "")
+        ask.reset_mock()
+        ask.return_value = "章名\n正文"
+        app.generate_chapter(1, 2, "")
+        app.review_five(1)
+        app.suggest(dict(id=1, revision=1), revise=True)
+        self.assertEqual(ask.call_count, 7)
+        for call in ask.call_args_list:
+            prompt = call.args[0]
+            self.assertIn("过桥", prompt)
+            self.assertIn("初遇", prompt)
+            self.assertNotIn("登岛", prompt)
+            self.assertNotIn("重逢", prompt)
+        self.blueprint(plan_id=pid, summary="新主线")
+        with self.assertRaises(ValueError):
+            self.blueprint(plan_id=pid)
+        self.blueprint(plan_id=2, action="restore", source=pid)
+        with app.db() as c:
+            self.assertIn("过桥", app.plan_context(c, 1, 2))
+            self.assertEqual(c.execute("SELECT outline FROM books WHERE id=1").fetchone()[0], "")
+        self.assertEqual(self.chapters()[0]["body"], "正文")
+
     def queue_task(self, book, first=1):
         with app.db() as c:
             tid = app.create_task(c, dict(book_id=book, first=first, count=1, threshold=80, prompt=""))
