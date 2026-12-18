@@ -8,6 +8,67 @@ import app
 
 
 class WritingTest(unittest.TestCase):
+    def task(self):
+        with app.db() as c:
+            return dict(c.execute("SELECT * FROM tasks").fetchone())
+
+    def step(self, action="run", **extra):
+        task = self.task()
+        app.step_task(dict(id=task["id"], version=task["version"], action=action, **extra))
+
+    @patch("app.ask")
+    def test_task_resume(self, ask):
+        settings = dict(book_id=1, first=1, count=2, threshold=80, prompt="测试")
+        with app.db() as c:
+            app.create_task(c, settings)
+        with self.assertRaises(ValueError), app.db() as c:
+            app.create_task(c, settings)
+        report = "评分：70/100\n意见"
+        ask.side_effect = ["章名\n初稿", report, RuntimeError(), *([report]*4), "新稿",
+                           '{"summary":"开门","items":[],"resolved":[]}', "下章\n继续"]
+        self.step()
+        self.step()
+        with self.assertRaises(RuntimeError):
+            self.step()
+        app.init()
+        self.assertEqual(self.task()["version"], 3)
+        with self.assertRaises(ValueError):
+            app.step_task(dict(id=1, version=2, action="run"))
+        for _ in range(5):
+            self.step()
+        self.assertIn("第2轮", ask.call_args_list[3].args[0])
+        self.assertEqual(self.task()["stage"], "choose")
+        self.assertEqual(self.chapters()[0]["body"], "初稿")
+        with self.assertRaises(ValueError):
+            self.step("apply")
+        self.step("apply", confirmed=True)
+        self.assertEqual(self.chapters()[0]["body"], "新稿")
+        with app.db() as c:
+            self.assertEqual(c.execute("SELECT body FROM chapter_history").fetchone()[0], "初稿")
+        self.step()
+        self.step("apply", confirmed=True, **app.json.loads(self.task()["payload"]))
+        self.step()
+        self.assertIn("开门", ask.call_args.args[0])
+        self.assertEqual(len(self.chapters()), 2)
+        self.step("cancel")
+        self.assertEqual(self.task()["stage"], "cancel")
+
+    @patch("app.urllib.request.build_opener")
+    @patch.dict(app.os.environ, {"NOVELOS_API_KEY": "dummy-only"})
+    def test_task_calls(self, opener):
+        with app.db() as c:
+            app.create_task(c, dict(book_id=1, first=1, count=1, threshold=80, prompt=""))
+        response = opener.return_value.open.return_value.__enter__.return_value
+        response.read.side_effect = [app.json.dumps({"choices":[{"message":{"content":text}}]})
+                                     for text in ["标题\n内容", *(["评分：80/100\n通过"]*5),
+                                                  '{"summary":"摘要","items":[],"resolved":[]}']]
+        for _ in range(7):
+            self.step()
+        self.assertEqual(self.task()["calls"], 7)
+        self.assertEqual(self.task()["stage"], "confirm")
+        self.step("skip", confirmed=True)
+        self.assertEqual(self.task()["stage"], "done")
+
     def seed_chapter(self):
         with app.db() as c:
             c.execute("INSERT INTO chapters(book_id,number,title,body) VALUES(1,2,'门','开门')")

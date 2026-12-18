@@ -1,3 +1,4 @@
+import threading
 import re
 import json, sqlite3, os, urllib.request, urllib.error, base64, hmac
 from pathlib import Path
@@ -27,6 +28,11 @@ def init():
             note TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER,
             archived INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1);
         CREATE INDEX IF NOT EXISTS memory_book ON memories(book_id, archived, start);
+        CREATE TABLE IF NOT EXISTS tasks(
+            id INTEGER PRIMARY KEY, book_id INTEGER NOT NULL, first INTEGER, last INTEGER,
+            number INTEGER, threshold INTEGER, prompt TEXT, stage TEXT DEFAULT 'generate',
+            chapter INTEGER, revision INTEGER DEFAULT 1, version INTEGER DEFAULT 1,
+            payload TEXT DEFAULT '{}', calls INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS metrics(id INTEGER PRIMARY KEY, book_id INTEGER NOT NULL, day TEXT NOT NULL,
             reads INTEGER DEFAULT 0, followers INTEGER DEFAULT 0, revenue REAL DEFAULT 0, source TEXT DEFAULT 'manual');
         """)
@@ -61,6 +67,9 @@ def ask(prompt):
     try:
         req = urllib.request.Request(endpoint, data=json.dumps(payload).encode(),
             headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+        if getattr(active_task, "id", None):
+            with db() as c:
+                c.execute("UPDATE tasks SET calls=calls+1 WHERE id=?", (active_task.id,))
         with urllib.request.build_opener(NoRedirect).open(req, timeout=90) as response:
             choice = json.load(response)["choices"][0]
         text = choice["message"]["content"]
@@ -111,7 +120,7 @@ def memory_context(c, book_id, number):
     return "\n".join(lines) or "无"
 
 
-def generate_chapter(book_id, number, prompt):
+def generate_chapter(book_id, number, prompt, task=None):
     if not 1 <= number <= 9007199254740991 or len(prompt) > 12000:
         raise ValueError("请检查章号和写作要求（最多 12000 字符）")
     with db() as c:
@@ -134,14 +143,16 @@ def generate_chapter(book_id, number, prompt):
     if not body.strip():
         raise ValueError("生成结果缺少正文，未保存")
     with db() as c:
-        c.execute("INSERT INTO chapters(book_id,number,title,body) VALUES(?,?,?,?)",
+        inserted = c.execute("INSERT INTO chapters(book_id,number,title,body) VALUES(?,?,?,?)",
                   (book_id, number, title.strip(), body.strip()))
+        if task:
+            advance(c, task, "review", chapter=inserted.lastrowid)
 
 
 ROUNDS = ("情节逻辑与前后衔接", "人物动机与对白", "叙事节奏与冲突", "语言、错字与重复", "伏笔回收与章末悬念")
 
 
-def review_five(cid):
+def review_five(cid, task=None):
     with db() as c:
         row = c.execute("SELECT * FROM chapters WHERE id=?", (cid,)).fetchone()
         if not row or not row["body"].strip():
@@ -149,8 +160,13 @@ def review_five(cid):
         prev = c.execute("SELECT body FROM chapters WHERE book_id=? AND number=?",
                          (row["book_id"], row["number"] - 1)).fetchone()
         memory = memory_context(c, row["book_id"], row["number"])
-    reports, scores = [], []
+    partial = json.loads(task["payload"]) if task else {}
+    reports, scores = partial.get("reports", []), partial.get("scores", [])
+    if task and (row["revision"] != task["revision"] or row["ai_review"]):
+        raise ValueError("任务章节或报告已变更，请结束任务后手动处理")
     for i, focus in enumerate(ROUNDS, 1):
+        if i <= len(reports):
+            continue
         heading = f"第{i}轮 · {focus}"
         prompt = f"""审稿{heading}。第一行严格写“评分：整数/100”，按本轮维度打 0 到 100 分，90 以上表示仅需微调，60 以下需重写。指出具体原文、问题和修改建议，无问题请说明。避免重复前轮意见。
 请结合第{row['number']}章有效记忆检查设定冲突：{memory}
@@ -163,16 +179,23 @@ def review_five(cid):
         if score:
             scores.append(int(score[1]))
         reports.append(heading + "\n" + result)
+        if task and i < len(ROUNDS):
+            with db() as c:
+                advance(c, task, "review", payload=json.dumps(dict(reports=reports, scores=scores)))
+            return
     if len(scores) == len(ROUNDS):
         reports.insert(0, f"五轮均分：{sum(scores)/len(scores):.1f}/100")
     else:
         reports.insert(0, "部分评分缺失，未计算均分")
     with db() as c:
         updated = c.execute("""UPDATE chapters SET ai_review=?
-            WHERE id=? AND title=? AND body=? AND ai_review=?""",
-            ("\n\n".join(reports), cid, row["title"], row["body"], row["ai_review"]))
+            WHERE id=? AND title=? AND body=? AND ai_review=? AND revision=?""",
+            ("\n\n".join(reports), cid, row["title"], row["body"], row["ai_review"], row["revision"]))
         if not updated.rowcount:
             raise ValueError("章节或报告已变更，请重新审稿")
+        if task:
+            low = len(scores) == 5 and sum(scores) < 5 * task["threshold"]
+            advance(c, task, "revise" if low else "extract", payload="{}")
 
 
 def chapter_source(c, data):
@@ -227,7 +250,8 @@ def suggest(data, revise=False):
 def accept_suggestions(c, data):
     if data.get("confirmed") is not True:
         raise ValueError("请确认所选建议")
-    c.execute("BEGIN IMMEDIATE")
+    if not c.in_transaction:
+        c.execute("BEGIN IMMEDIATE")
     row = chapter_source(c, data)
     book, number = row["book_id"], row["number"]
     items, resolved = data["items"], data["resolved"]
@@ -245,6 +269,100 @@ def accept_suggestions(c, data):
             (number, clue["id"], clue["revision"], book, number, number))
         if not changed.rowcount:
             raise ValueError("伏笔已变更或不适用，本次未写入")
+
+
+def archive_chapter(c, cid):
+    c.execute("""INSERT INTO chapter_history
+                            (chapter_id,revision,title,body,review,ai_review)
+                            SELECT id,revision,title,body,review,ai_review FROM chapters WHERE id=?""",
+                            (cid,))
+
+
+task_lock = threading.Lock()
+active_task = threading.local()
+
+
+def create_task(c, data):
+    book, first, count, threshold = (int(data[k]) for k in ("book_id", "first", "count", "threshold"))
+    last = first + count - 1
+    prompt = str(data["prompt"])
+    if not (1 <= first <= last <= 9007199254740991 and count <= 10 and
+            0 <= threshold <= 100 and len(prompt) <= 12000):
+        raise ValueError("请检查起始章、数量、分数线和写作要求")
+    c.execute("BEGIN IMMEDIATE")
+    if not c.execute("SELECT 1 FROM books WHERE id=?", (book,)).fetchone():
+        raise ValueError("作品不存在")
+    if c.execute("SELECT 1 FROM chapters WHERE book_id=? AND number BETWEEN ? AND ?",
+                 (book, first, last)).fetchone() or c.execute(
+            "SELECT 1 FROM tasks WHERE book_id=? AND stage NOT IN ('done','cancel') AND number<=? AND last>=?",
+            (book, last, first)).fetchone():
+        raise ValueError("章号与已有章节或未完成任务重叠")
+    return c.execute("""INSERT INTO tasks(book_id,first,number,last,threshold,prompt)
+        VALUES(?,?,?,?,?,?)""", (book, first, first, last, threshold, prompt)).lastrowid
+
+
+def advance(c, task, stage, **changes):
+    changes.update(stage=stage, version=task["version"] + 1)
+    fields = ",".join(k + "=?" for k in changes)
+    if not c.execute(f"UPDATE tasks SET {fields} WHERE id=? AND version=?",
+                     (*changes.values(), task["id"], task["version"])).rowcount:
+        raise ValueError("任务已变更，请刷新")
+
+
+def step_task(data):
+    if not task_lock.acquire(False):
+        raise ValueError("已有创作任务正在执行，请稍后继续")
+    try:
+        with db() as c:
+            task = c.execute("SELECT * FROM tasks WHERE id=? AND version=?",
+                             (data["id"], data["version"])).fetchone()
+            if not task or task["stage"] in ("done", "cancel"):
+                raise ValueError("任务已结束或进度已变更，请刷新")
+            stage, action = task["stage"], data["action"]
+            if action == "cancel":
+                advance(c, task, "cancel", payload="{}")
+                return
+            source = dict(id=task["chapter"], revision=task["revision"])
+            if stage != "generate":
+                chapter_source(c, source)
+            if stage in ("choose", "confirm"):
+                if data.get("confirmed") is not True:
+                    raise ValueError("请确认操作")
+                c.execute("BEGIN IMMEDIATE")
+                row = chapter_source(c, source)
+                if stage == "choose" and action in ("apply", "skip"):
+                    if action == "apply":
+                        if row["status"] != "draft":
+                            raise ValueError("仅可修改草稿")
+                        archive_chapter(c, row["id"])
+                        c.execute("""UPDATE chapters SET body=?, revision=revision+1,review='',ai_review=''
+                                     WHERE id=?""", (json.loads(task["payload"])["body"], row["id"]))
+                    advance(c, task, "extract", revision=row["revision"] + int(action == "apply"), payload="{}")
+                    return
+                if stage == "confirm" and action in ("apply", "skip"):
+                    if action == "apply":
+                        accept_suggestions(c, {**data, **source})
+                    n = task["number"]
+                    advance(c, task, "done" if n == task["last"] else "generate",
+                            number=min(n+1, task["last"]), chapter=None, revision=1, payload="{}")
+                    return
+                raise ValueError("需要作者确认")
+            if action != "run":
+                raise ValueError("无效任务操作")
+        active_task.id = task["id"]
+        if stage == "generate":
+            generate_chapter(task["book_id"], task["number"], task["prompt"], task)
+        elif stage == "review":
+            review_five(task["chapter"], task)
+        else:
+            result = suggest(source, revise=stage == "revise")
+            with db() as c:
+                chapter_source(c, source)
+                advance(c, task, "choose" if stage == "revise" else "confirm",
+                        payload=json.dumps(result, ensure_ascii=False))
+    finally:
+        active_task.id = None
+        task_lock.release()
 
 
 class App(BaseHTTPRequestHandler):
@@ -292,7 +410,7 @@ class App(BaseHTTPRequestHandler):
         if path == "/api/state":
             with db() as c:
                 return self.reply({k: [dict(x) for x in c.execute("SELECT * FROM " + k + " ORDER BY id DESC")]
-                    for k in ("books", "chapters", "metrics", "memories")})
+                    for k in ("books", "chapters", "metrics", "memories", "tasks")})
         if path.startswith("/api/export/"):
             try:
                 book_id = int(path.rsplit("/", 1)[1])
@@ -323,6 +441,13 @@ class App(BaseHTTPRequestHandler):
             return self.reply({"error": "JSON required"}, 415)
         try:
             path, data = urlparse(self.path).path, self.payload()
+            if path == "/api/task":
+                with db() as c:
+                    tid = create_task(c, data)
+                return self.reply({"id": tid})
+            if path == "/api/step":
+                step_task(data)
+                return self.reply({"ok": True})
             if path == "/api/ai":
                 prompt = str(data.get("prompt", "")).strip()
                 if not 0 < len(prompt) <= 12000:
@@ -372,10 +497,7 @@ class App(BaseHTTPRequestHandler):
                     if existing:
                         if data.get("revision") != existing["revision"]:
                             raise ValueError("已有更新版本，请先核对最新正文，当前编辑未写入")
-                        c.execute("""INSERT INTO chapter_history
-                            (chapter_id,revision,title,body,review,ai_review)
-                            SELECT id,revision,title,body,review,ai_review FROM chapters WHERE id=?""",
-                            (existing["id"],))
+                        archive_chapter(c, existing["id"])
                     c.execute("""INSERT INTO chapters(book_id,number,title,body) VALUES(?,?,?,?)
                         ON CONFLICT(book_id,number) DO UPDATE SET revision=revision+1,title=excluded.title,body=excluded.body,status='draft',review='',ai_review=''""",
                         (book_id, number, str(data.get("title", "未命名")), str(data.get("body", ""))))

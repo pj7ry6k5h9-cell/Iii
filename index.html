@@ -7,6 +7,13 @@
 <input id="amount" type="number" value="1" min="1" max="10"></label>
 <button id="batch" onclick="batchWrite()">连续生成</button>
 <button id="stop" disabled onclick="stopping=true">本章完成后停止</button>
+<hr><h3>创作任务中心</h3>
+<p class="muted">沿用上方作品、起始章、数量和写作要求。逐章生成并审稿，均分低于分数线时生成修订稿。缺分时直接提取记忆。确认后点继续。</p>
+<div class="grid"><label>修稿分数线（0–100）<input id="threshold" type="number" min="0" max="100" value="80"></label>
+<label>估算单次费用（元，可选）<input id="rate" type="number" min="0" step="any" oninput="renderTasks()"></label></div>
+<button onclick="createTask()">创建创作任务</button>
+<button id="pauseTask" hidden onclick="pauseRequested=true;renderTasks()">本步后暂停</button>
+<p id="taskStatus" role="status"></p><div id="tasks"></div>
 <p id="progress" role="status"></p><span id="aiStatus" class="muted"></span><textarea id="output" placeholder="AI 结果，不自动写回正文"></textarea><button onclick="copyResult()">复制结果</button></section><section class="card"><h2>章节与发布队列</h2><div id="chapters"></div></section><section class="card"><h2>真实数据手动录入</h2><select id="metricBook"></select><input id="day" type="date"><input id="reads" type="number" min="0" placeholder="阅读量"><input id="followers" type="number" min="0" placeholder="新增追更"><input id="revenue" type="number" min="0" step="0.01" placeholder="收益"><button onclick="addMetric()">保存</button><div id="metrics"></div></section></main>
 <dialog id="proposal" style="width:min(960px,85vw)">
 <h2 id="proposalTitle"></h2>
@@ -51,7 +58,7 @@ let state={books:[],chapters:[],metrics:[]};const el=id=>document.getElementById
 async function api(path,data){const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const v=await r.json();if(!r.ok)throw Error(v.error||'请求失败');return v}
 async function run(fn){try{await fn();await load()}catch(e){alert(e.message)}}
 async function load(){const r=await fetch('/api/state');state=await r.json();render()}
-function render(){const s=state;el('stats').textContent='作品：'+s.books.length+' · 章节：'+s.chapters.length+' · 待发布：'+s.chapters.filter(x=>x.status==='queued').length;
+function render(){renderTasks();const s=state;el('stats').textContent='作品：'+s.books.length+' · 章节：'+s.chapters.length+' · 待发布：'+s.chapters.filter(x=>x.status==='queued').length;
 el('books').innerHTML=s.books.map(b=>'<p><b>'+escapeHtml(b.title)+'</b> · '+escapeHtml(b.genre)+' · <a href="/api/export/'+b.id+'">导出 TXT</a> <button onclick="openPlan('+b.id+')">编辑大纲</button> <button onclick="openMemory('+b.id+')">记忆库</button></p>').join('')||'暂无作品';
 const options=s.books.map(b=>'<option value="'+b.id+'">'+escapeHtml(b.title)+'</option>').join('');
 for(const id of ['book','metricBook']){const prev=el(id).value;el(id).innerHTML=options;if(s.books.some(x=>String(x.id)===prev))el(id).value=prev}
@@ -224,10 +231,85 @@ async function batchWrite(){
   }catch(e){el('progress').textContent='已确认保存 '+done+' 章。'+e.message}
   finally{el('batch').disabled=false;el('stop').disabled=true}
 }
-async function propose(id,revise){
+let runningTask=null, pauseRequested=false
+const steps={generate:'生成草稿',review:'五轮审稿',revise:'生成修订稿',choose:'待核对修订稿',extract:'提取记忆',confirm:'待确认记忆',done:'已完成',cancel:'已结束'}
+function renderTasks(){
+  el('pauseTask').hidden=!runningTask
+  el('pauseTask').disabled=pauseRequested
+  el('pauseTask').textContent=pauseRequested?'正在暂停…':'本步后暂停'
+  const box=el('tasks')
+  box.replaceChildren()
+  for(const t of state.tasks){
+    const card=document.createElement('div')
+    card.className='chapter'
+    const book=state.books.find(b=>b.id===t.book_id)
+    const step=t.stage==='review'?'审稿第 '+((JSON.parse(t.payload).reports?.length||0)+1)+' 轮':steps[t.stage]
+    const rate=Number(el('rate').value)
+    card.textContent=book.title+' · 第 '+t.first+'–'+t.last+' 章 · 第 '+t.number+' 章 '+step+
+      ' · 分数线 '+t.threshold+' · 请求 '+t.calls+' 次'+(rate>0?' · 估算 ¥'+(rate*t.calls).toFixed(2):'')
+    const bar=document.createElement('progress')
+    bar.max=t.last-t.first+1
+    bar.value=t.stage==='done'?bar.max:t.number-t.first
+    bar.style.width='100%'
+    card.append(bar)
+    function button(label,fn){
+      const btn=document.createElement('button')
+      btn.textContent=label
+      btn.onclick=fn
+      card.append(btn)
+    }
+    if(runningTask===t.id){
+      card.prepend('执行中 · ')
+    }else if(!['done','cancel'].includes(t.stage)&&!runningTask){
+      if(['choose','confirm'].includes(t.stage)){
+        button('核对建议',()=>propose(t.chapter,t.stage==='choose',t))
+        button(t.stage==='choose'?'保留原稿':'跳过记忆',()=>decide(t,'skip'))
+      }else button('继续 / 重试',()=>drive(t.id))
+      button('结束任务',()=>decide(t,'cancel'))
+    }
+    box.append(card)
+  }
+}
+async function decide(t,action,data={}){
+  if(!confirm(action==='cancel'?'结束任务并丢弃未采用的建议？已保存的章节会保留。':
+    action==='skip'?'跳过本次建议？':'确认写入所选内容？采用修订稿时会将原稿和报告保存至历史版本。'))return
+  try{
+    await api('step',{id:t.id,version:t.version,action,confirmed:true,...data})
+    el('proposal').close()
+    await load()
+  }catch(e){alert(e.message);await load()}
+}
+async function createTask(){
+  try{
+    const result=await api('task',{book_id:el('book').value,first:el('number').value,count:el('amount').value,
+      threshold:el('threshold').value,prompt:el('prompt').value})
+    await load()
+    await drive(result.id)
+  }catch(e){alert(e.message)}
+}
+async function drive(id){
+  if(runningTask||!confirm('继续至下一处作者确认。将发送作品设定、写作要求、正文、有效记忆和审稿意见。每章最多 8 次模型调用，重试另计。继续？'))return
+  runningTask=id
+  pauseRequested=false
+  el('taskStatus').textContent=''
+  try{
+    while(!pauseRequested){
+      const t=state.tasks.find(x=>x.id===id)
+      if(!['generate','review','revise','extract'].includes(t.stage))break
+      renderTasks()
+      await api('step',{id,version:t.version,action:'run'})
+      await load()
+    }
+  }catch(e){
+    el('taskStatus').textContent='任务已停，刷新核对进度后可重试。'+e.message
+    await load()
+  }finally{runningTask=null;renderTasks()}
+}
+async function propose(id,revise,task=null){
   const c=state.chapters.find(x=>x.id===id)
   const action=revise?'生成修订稿':'提取记忆'
-  if(!confirm(action+'将向模型发送已保存正文、有效记忆'+(revise?'和五轮报告':'')+'，调用一次。继续？'))return
+  if(task&&c.revision!==task.revision)return alert('章节已变更，请结束任务并核对正文')
+  if(!task&&!confirm(action+'将向模型发送已保存正文、有效记忆'+(revise?'和五轮报告':'')+'，调用一次。继续？'))return
   const dialog=el('proposal'), content=el('suggestions'), apply=el('applyProposal')
   el('proposalTitle').textContent='第'+c.number+'章 · '+c.title+' · '+action
   content.textContent='正在请求模型…'
@@ -238,7 +320,7 @@ async function propose(id,revise){
   const request=Symbol()
   dialog.request=request
   try{
-    const result=await api(revise?'revise':'extract',source)
+    const result=task?JSON.parse(task.payload):await api(revise?'revise':'extract',source)
     if(dialog.request!==request||!dialog.open)return
     content.replaceChildren()
     if(revise){
@@ -253,8 +335,9 @@ async function propose(id,revise){
         grid.append(col)
       }
       content.append(grid)
-      apply.textContent='载入修订稿'
+      apply.textContent=task?'确认采用修订稿':'载入修订稿'
       apply.onclick=()=>{
+        if(task)return decide(task,'apply')
         if(!confirm('替换编辑框内容？数据库原文保留至手动保存。'))return
         dialog.close()
         fillEditor(c,{title:c.title,body:result.body})
@@ -287,6 +370,7 @@ async function propose(id,revise){
           else items.push({kind:item.kind,note:note.value})
         }
         if(!items.length&&!resolved.length)return alert('请先勾选建议')
+        if(task)return decide(task,'apply',{items,resolved})
         apply.disabled=true
         try{
           await api('accept',{...source,items,resolved,confirmed:true})
