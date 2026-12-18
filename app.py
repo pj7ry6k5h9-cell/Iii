@@ -21,6 +21,95 @@ def init():
             reads INTEGER DEFAULT 0, followers INTEGER DEFAULT 0, revenue REAL DEFAULT 0, source TEXT DEFAULT 'manual');
         """)
 
+        if "ai_review" not in [row["name"] for row in c.execute("PRAGMA table_info(chapters)")]:
+            c.execute("ALTER TABLE chapters ADD COLUMN ai_review TEXT DEFAULT ''")
+
+
+def model_name():
+    return os.getenv("NOVELOS_MODEL", "gpt-4o-mini")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def ask(prompt):
+    key = os.getenv("NOVELOS_API_KEY", "")
+    if not key or key == "YOUR_API_KEY_HERE":
+        raise ValueError("请先配置 NOVELOS_API_KEY")
+    endpoint = os.getenv("NOVELOS_API_URL", "https://api.openai.com/v1/chat/completions")
+    if not endpoint.startswith("https://"):
+        raise ValueError("模型接口需要 HTTPS")
+    payload = {"model": model_name(), "messages": [
+        {"role": "system", "content": "你是中文小说写作助手。注意人物和剧情连续性。不要伪造已发表章节或阅读数据。"},
+        {"role": "user", "content": prompt}
+    ]}
+    try:
+        req = urllib.request.Request(endpoint, data=json.dumps(payload).encode(),
+            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=90) as response:
+            choice = json.load(response)["choices"][0]
+        text = choice["message"]["content"]
+        if choice.get("finish_reason") not in (None, "stop") or not isinstance(text, str) or not text.strip() or key in text:
+            raise ValueError()
+        return text.strip()
+    except Exception:
+        raise RuntimeError("AI 调用失败或结果不完整，请检查网络、模型和额度") from None
+
+
+def generate_chapter(book_id, number, prompt):
+    if not 1 <= number <= 9007199254740991 or len(prompt) > 12000:
+        raise ValueError("请检查章号和写作要求（最多 12000 字符）")
+    with db() as c:
+        book = c.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
+        if not book:
+            raise ValueError("作品不存在")
+        if c.execute("SELECT 1 FROM chapters WHERE book_id=? AND number=?", (book_id, number)).fetchone():
+            raise ValueError("此章节已存在，已停止生成")
+        previous = c.execute("SELECT title,body FROM chapters WHERE book_id=? AND number=?",
+                             (book_id, number - 1)).fetchone()
+    context = previous["title"] + "\n" + previous["body"][-8000:] if previous else "无"
+    result = ask(f"""为《{book['title']}》创作第{number}章，题材：{book['genre']}
+大纲：{book['outline']}
+前章末尾：{context}
+写作要求：{prompt}
+衔接前章，第一行只写标题（不含章号），换行后写完整正文，不加解释。""")
+    title, _, body = result.partition("\n")
+    if not body.strip():
+        raise ValueError("生成结果缺少正文，未保存")
+    with db() as c:
+        c.execute("INSERT INTO chapters(book_id,number,title,body) VALUES(?,?,?,?)",
+                  (book_id, number, title.strip(), body.strip()))
+
+
+ROUNDS = ("情节逻辑与前后衔接", "人物动机与对白", "叙事节奏与冲突", "语言、错字与重复", "伏笔回收与章末悬念")
+
+
+def review_five(cid):
+    with db() as c:
+        row = c.execute("SELECT * FROM chapters WHERE id=?", (cid,)).fetchone()
+        if not row or not row["body"].strip():
+            raise ValueError("请先保存章节正文")
+        prev = c.execute("SELECT body FROM chapters WHERE book_id=? AND number=?",
+                         (row["book_id"], row["number"] - 1)).fetchone()
+    reports = []
+    for i, focus in enumerate(ROUNDS, 1):
+        heading = f"第{i}轮 · {focus}"
+        prompt = f"""审稿{heading}。指出具体原文、问题和修改建议，无问题请说明。避免重复前轮意见。
+前章末尾：{prev['body'][-2000:] if prev else '无'}
+本章：{row['title']}
+{row['body']}
+前轮意见：""" + "\n".join(reports)
+        reports.append(heading + "\n" + ask(prompt))
+    with db() as c:
+        updated = c.execute("""UPDATE chapters SET ai_review=?
+            WHERE id=? AND title=? AND body=? AND ai_review=?""",
+            ("\n\n".join(reports), cid, row["title"], row["body"], row["ai_review"]))
+        if not updated.rowcount:
+            raise ValueError("章节或报告已变更，请重新审稿")
+
+
 class App(BaseHTTPRequestHandler):
     def authorized(self):
         password = os.getenv("NOVELOS_ACCESS_PASSWORD", "")
@@ -98,28 +187,16 @@ class App(BaseHTTPRequestHandler):
         try:
             path, data = urlparse(self.path).path, self.payload()
             if path == "/api/ai":
-                key = os.getenv("NOVELOS_API_KEY", "")
-                if not key or key == "YOUR_API_KEY_HERE":
-                    raise ValueError("请先配置 NOVELOS_API_KEY")
                 prompt = str(data.get("prompt", "")).strip()
                 if not 0 < len(prompt) <= 12000:
                     raise ValueError("提示词长度应为 1-12000 字符")
-                model = os.getenv("NOVELOS_MODEL", "gpt-4o-mini")
-                endpoint = os.getenv("NOVELOS_API_URL", "https://api.openai.com/v1/chat/completions")
-                if not endpoint.startswith("https://"):
-                    raise ValueError("模型接口需要 HTTPS")
-                body = json.dumps({"model": model, "messages": [
-                    {"role": "system", "content": "你是中文小说写作助手。注意人物和剧情连续性。不要伪造已发表章节或阅读数据。"},
-                    {"role": "user", "content": prompt}
-                ]}, ensure_ascii=False).encode()
-                req = urllib.request.Request(endpoint, data=body, method="POST",
-                    headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
-                try:
-                    with urllib.request.urlopen(req, timeout=90) as response:
-                        result = json.load(response)
-                    return self.reply({"text": result["choices"][0]["message"]["content"], "model": model})
-                except (urllib.error.HTTPError, urllib.error.URLError, KeyError, ValueError):
-                    return self.reply({"error": "AI 调用失败，请检查网络、模型和额度"}, 502)
+                return self.reply({"text": ask(prompt), "model": model_name()})
+            if path == "/api/continue":
+                generate_chapter(int(data["book_id"]), int(data["number"]), str(data.get("prompt", "")))
+                return self.reply({"ok": True})
+            if path == "/api/review-five":
+                review_five(int(data["id"]))
+                return self.reply({"ok": True})
 
             with db() as c:
                 if path == "/api/books":
@@ -133,11 +210,12 @@ class App(BaseHTTPRequestHandler):
                         raise ValueError("章节号必须大于零")
                     if not c.execute("SELECT id FROM books WHERE id=?", (book_id,)).fetchone():
                         raise ValueError("作品不存在")
+                    c.execute("BEGIN IMMEDIATE")
                     existing = c.execute("SELECT id,status FROM chapters WHERE book_id=? AND number=?", (book_id, number)).fetchone()
                     if existing and (existing["status"] in ("published","uploaded") or data.get("replace") is not True):
                         raise ValueError("已有章节受到保护；已上传或发布章节不能覆盖，其他章节需明确确认替换")
                     c.execute("""INSERT INTO chapters(book_id,number,title,body) VALUES(?,?,?,?)
-                        ON CONFLICT(book_id,number) DO UPDATE SET title=excluded.title,body=excluded.body,status='draft',review=''""",
+                        ON CONFLICT(book_id,number) DO UPDATE SET title=excluded.title,body=excluded.body,status='draft',review='',ai_review=''""",
                         (book_id, number, str(data.get("title", "未命名")), str(data.get("body", ""))))
                 elif path == "/api/review":
                     cid = int(data["id"])
@@ -152,8 +230,8 @@ class App(BaseHTTPRequestHandler):
                         issues.append(f"汉字数 {count} 不足 2500")
                     if len(lines) != len(set(lines)):
                         issues.append("存在重复段落行")
-                    report = "规则预检：" + ("；".join(issues) if issues else "通过") + "。尚未完成 AI 五轮审稿。"
-                    c.execute("UPDATE chapters SET review=?,status=? WHERE id=?",
+                    report = "规则预检：" + ("；".join(issues) if issues else "通过") + "。"
+                    c.execute("UPDATE chapters SET review=?,status=CASE WHEN status IN ('uploaded','published') THEN status ELSE ? END WHERE id=?",
                               (report, "needs_revision" if issues else "reviewed", cid))
                 elif path == "/api/status":
                     status = str(data.get("status", ""))
@@ -173,7 +251,9 @@ class App(BaseHTTPRequestHandler):
                 else:
                     return self.reply({"error": "Not found"}, 404)
             return self.reply({"ok": True})
-        except (ValueError, TypeError, KeyError, sqlite3.Error) as error:
+        except RuntimeError as error:
+            return self.reply({"error": str(error)}, 502)
+        except (ValueError, TypeError, KeyError, OverflowError, sqlite3.Error) as error:
             return self.reply({"error": str(error)}, 400)
 
 if __name__ == "__main__":
