@@ -1,0 +1,156 @@
+import json, sqlite3, os, urllib.request, urllib.error
+from pathlib import Path
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse
+ROOT = Path(__file__).resolve().parent
+DB = ROOT / "novelos.db"
+
+def db():
+    conn = sqlite3.connect(DB)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+def init():
+    with db() as c:
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS books(id INTEGER PRIMARY KEY, title TEXT NOT NULL, genre TEXT DEFAULT '', outline TEXT DEFAULT '');
+        CREATE TABLE IF NOT EXISTS chapters(id INTEGER PRIMARY KEY, book_id INTEGER NOT NULL, number INTEGER NOT NULL,
+            title TEXT NOT NULL, body TEXT DEFAULT '', status TEXT DEFAULT 'draft', review TEXT DEFAULT '',
+            UNIQUE(book_id, number));
+        CREATE TABLE IF NOT EXISTS metrics(id INTEGER PRIMARY KEY, book_id INTEGER NOT NULL, day TEXT NOT NULL,
+            reads INTEGER DEFAULT 0, followers INTEGER DEFAULT 0, revenue REAL DEFAULT 0, source TEXT DEFAULT 'manual');
+        """)
+
+class App(BaseHTTPRequestHandler):
+    def reply(self, obj, status=200):
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def payload(self):
+        size = int(self.headers.get("Content-Length", "0"))
+        if not 0 <= size <= 2000000:
+            raise ValueError("Request too large")
+        return json.loads(self.rfile.read(size)) if size else {}
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/":
+            raw = (ROOT / "index.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if path == "/api/health":
+            return self.reply({"ok": True, "ai_configured": bool(os.getenv("NOVELOS_API_KEY"))})
+        if path == "/api/state":
+            with db() as c:
+                return self.reply({k: [dict(x) for x in c.execute("SELECT * FROM " + k + " ORDER BY id DESC")]
+                    for k in ("books", "chapters", "metrics")})
+        if path.startswith("/api/export/"):
+            try:
+                book_id = int(path.rsplit("/", 1)[1])
+                with db() as c:
+                    book = c.execute("SELECT title FROM books WHERE id=?", (book_id,)).fetchone()
+                    rows = c.execute("SELECT number,title,body FROM chapters WHERE book_id=? ORDER BY number", (book_id,)).fetchall()
+                if not book:
+                    return self.reply({"error": "Book not found"}, 404)
+                text = "\n\n".join(f"第{x['number']}章 {x['title']}\n\n{x['body']}" for x in rows)
+                raw = text.encode("utf-8-sig")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="novel.txt"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            except ValueError:
+                pass
+        self.reply({"error": "Not found"}, 404)
+
+    def do_POST(self):
+        try:
+            path, data = urlparse(self.path).path, self.payload()
+            if path == "/api/ai":
+                key = os.getenv("NOVELOS_API_KEY", "")
+                if not key:
+                    raise ValueError("请先配置 NOVELOS_API_KEY")
+                prompt = str(data.get("prompt", "")).strip()
+                if not 0 < len(prompt) <= 12000:
+                    raise ValueError("提示词长度应为 1-12000 字符")
+                model = os.getenv("NOVELOS_MODEL", "gpt-4o-mini")
+                endpoint = os.getenv("NOVELOS_API_URL", "https://api.openai.com/v1/chat/completions")
+                if not endpoint.startswith("https://"):
+                    raise ValueError("模型接口需要 HTTPS")
+                body = json.dumps({"model": model, "messages": [
+                    {"role": "system", "content": "你是中文小说写作助手。注意人物和剧情连续性。不要伪造已发表章节或阅读数据。"},
+                    {"role": "user", "content": prompt}
+                ]}, ensure_ascii=False).encode()
+                req = urllib.request.Request(endpoint, data=body, method="POST",
+                    headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(req, timeout=90) as response:
+                        result = json.load(response)
+                    return self.reply({"text": result["choices"][0]["message"]["content"], "model": model})
+                except (urllib.error.HTTPError, urllib.error.URLError, KeyError, ValueError):
+                    return self.reply({"error": "AI 调用失败，请检查网络、模型和额度"}, 502)
+
+            with db() as c:
+                if path == "/api/books":
+                    title = str(data.get("title", "")).strip()
+                    if not title:
+                        raise ValueError("请输入书名")
+                    c.execute("INSERT INTO books(title,genre) VALUES(?,?)", (title, str(data.get("genre", ""))))
+                elif path == "/api/chapters":
+                    book_id, number = int(data["book_id"]), int(data["number"])
+                    if number < 1:
+                        raise ValueError("章节号必须大于零")
+                    c.execute("""INSERT INTO chapters(book_id,number,title,body) VALUES(?,?,?,?)
+                        ON CONFLICT(book_id,number) DO UPDATE SET title=excluded.title,body=excluded.body,status='draft',review=''""",
+                        (book_id, number, str(data.get("title", "未命名")), str(data.get("body", ""))))
+                elif path == "/api/review":
+                    cid = int(data["id"])
+                    chapter = c.execute("SELECT body FROM chapters WHERE id=?", (cid,)).fetchone()
+                    if not chapter:
+                        raise ValueError("章节不存在")
+                    body = chapter["body"]
+                    count = sum("\u4e00" <= ch <= "\u9fff" for ch in body)
+                    lines = [line.strip() for line in body.splitlines() if len(line.strip()) > 15]
+                    issues = []
+                    if count < 2500:
+                        issues.append(f"汉字数 {count} 不足 2500")
+                    if len(lines) != len(set(lines)):
+                        issues.append("存在重复段落行")
+                    report = "规则预检：" + ("；".join(issues) if issues else "通过") + "。尚未完成 AI 五轮审稿。"
+                    c.execute("UPDATE chapters SET review=?,status=? WHERE id=?",
+                              (report, "needs_revision" if issues else "reviewed", cid))
+                elif path == "/api/status":
+                    status = str(data.get("status", ""))
+                    if status not in ("draft", "reviewed", "needs_revision", "queued", "uploaded", "published"):
+                        raise ValueError("未知状态")
+                    if status in ("uploaded", "published") and data.get("confirmed") is not True:
+                        raise ValueError("请先确认后台实际上传或发布")
+                    c.execute("UPDATE chapters SET status=? WHERE id=?", (status, int(data["id"])))
+                elif path == "/api/metrics":
+                    book_id = int(data["book_id"])
+                    day = str(data["day"])
+                    reads, followers, revenue = int(data.get("reads", 0)), int(data.get("followers", 0)), float(data.get("revenue", 0))
+                    if book_id < 1 or not day or min(reads, followers, revenue) < 0:
+                        raise ValueError("数据格式不正确")
+                    c.execute("INSERT INTO metrics(book_id,day,reads,followers,revenue,source) VALUES(?,?,?,?,?,?)",
+                              (book_id, day, reads, followers, revenue, "manual"))
+                else:
+                    return self.reply({"error": "Not found"}, 404)
+            return self.reply({"ok": True})
+        except (ValueError, TypeError, KeyError, sqlite3.Error) as error:
+            return self.reply({"error": str(error)}, 400)
+
+if __name__ == "__main__":
+    init()
+    print("NovelOS http://127.0.0.1:8765", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", 8765), App).serve_forever()
