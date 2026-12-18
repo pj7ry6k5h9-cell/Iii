@@ -8,6 +8,45 @@ import app
 
 
 class WritingTest(unittest.TestCase):
+    @patch("app.ask")
+    def test_memory_scope_and_review(self, ask):
+        with app.db() as c:
+            c.execute("INSERT INTO books(title) VALUES('另一本')")
+            for book, start, end, note, archived in [
+                (1, 2, 3, "铜钥匙", False), (2, 1, None, "其他作品", False),
+                (1, 4, None, "未来设定", False), (1, 1, None, "旧线索", True)
+            ]:
+                app.save_memory(c, dict(book_id=book, kind="伏笔", start=start,
+                                        end=end, note=note, archived=archived))
+            self.assertEqual(app.memory_context(c, 1, 1), "无")
+            self.assertIn("待回收", app.memory_context(c, 1, 2))
+            self.assertNotIn("铜钥匙", app.memory_context(c, 1, 4))
+        ask.return_value = "标题\n正文"
+        app.generate_chapter(1, 3, "")
+        app.review_five(1)
+        self.assertEqual(ask.call_count, 6)
+        for call in ask.call_args_list:
+            prompt = call.args[0]
+            self.assertIn("铜钥匙", prompt)
+            self.assertIn("本章回收", prompt)
+            for excluded in ("其他作品", "未来设定", "旧线索"):
+                self.assertNotIn(excluded, prompt)
+
+    def test_memory_changes(self):
+        data = dict(book_id=1, kind="人物关系", note="同门", start=2)
+        with app.db() as c:
+            for invalid in [dict(end=1), dict(note=" "), dict(book_id=99), dict(kind="非法")]:
+                with self.assertRaises(ValueError):
+                    app.save_memory(c, {**data, **invalid})
+            app.save_memory(c, data)
+            data.update(id=1, revision=1, archived=True)
+            app.save_memory(c, data)
+            self.assertEqual(app.memory_context(c, 1, 2), "无")
+            with self.assertRaises(ValueError):
+                app.save_memory(c, data)
+            app.save_memory(c, dict(data, revision=2, archived=False, note="兄妹"))
+            self.assertIn("兄妹", app.memory_context(c, 1, 2))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

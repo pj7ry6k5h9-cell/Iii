@@ -21,6 +21,11 @@ def init():
             chapter_id INTEGER NOT NULL, revision INTEGER NOT NULL,
             title TEXT NOT NULL, body TEXT, review TEXT, ai_review TEXT,
             saved_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(chapter_id, revision));
+        CREATE TABLE IF NOT EXISTS memories(
+            id INTEGER PRIMARY KEY, book_id INTEGER NOT NULL, kind TEXT NOT NULL,
+            note TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER,
+            archived INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1);
+        CREATE INDEX IF NOT EXISTS memory_book ON memories(book_id, archived, start);
         CREATE TABLE IF NOT EXISTS metrics(id INTEGER PRIMARY KEY, book_id INTEGER NOT NULL, day TEXT NOT NULL,
             reads INTEGER DEFAULT 0, followers INTEGER DEFAULT 0, revenue REAL DEFAULT 0, source TEXT DEFAULT 'manual');
         """)
@@ -65,6 +70,46 @@ def ask(prompt):
         raise RuntimeError("AI 调用失败或结果不完整，请检查网络、模型和额度") from None
 
 
+def save_memory(c, data):
+    book_id = int(data["book_id"])
+    kind, note = data["kind"], data["note"]
+    start, end = data["start"], data.get("end")
+    archived = data.get("archived", False)
+    if kind not in ("人物关系", "世界观", "时间线", "伏笔") or type(archived) is not bool:
+        raise ValueError("记忆类型或归档状态无效")
+    if not isinstance(note, str) or not 1 <= len(note.strip()) <= 1000:
+        raise ValueError("请输入 1–1000 字的记忆")
+    if type(start) is not int or start < 1 or (end is not None and (type(end) is not int or end < start)):
+        raise ValueError("起始章必须为正整数，结束章不能早于起始章")
+    if not c.execute("SELECT 1 FROM books WHERE id=?", (book_id,)).fetchone():
+        raise ValueError("作品不存在")
+    values = (kind, note.strip(), start, end, archived, book_id)
+    if "id" not in data:
+        c.execute("INSERT INTO memories(kind,note,start,end,archived,book_id) VALUES(?,?,?,?,?,?)", values)
+    else:
+        update = c.execute("""UPDATE memories SET kind=?,note=?,start=?,end=?,archived=?,revision=revision+1
+            WHERE book_id=? AND id=? AND revision=?""", values + (data["id"], data["revision"]))
+        if not update.rowcount:
+            raise ValueError("记忆不存在或已变更，请复制当前输入并重新打开核对")
+
+
+def memory_context(c, book_id, number):
+    rows = c.execute("""SELECT * FROM memories WHERE book_id=? AND archived=0
+        AND start<=? AND (end IS NULL OR end>=?) ORDER BY start,id""", (book_id, number, number))
+    lines = []
+    size = 0
+    for row in rows:
+        tag = row["kind"]
+        if tag == "伏笔":
+            tag += "·本章回收" if row["end"] == number else "·待回收，勿提前揭晓"
+        line = f"【{tag}，第{row['start']}章起】{row['note']}"
+        size += len(line) + 1
+        if size > 8000:
+            raise ValueError("本章有效记忆超过 8000 字，请缩短、归档或调整适用章号")
+        lines.append(line)
+    return "\n".join(lines) or "无"
+
+
 def generate_chapter(book_id, number, prompt):
     if not 1 <= number <= 9007199254740991 or len(prompt) > 12000:
         raise ValueError("请检查章号和写作要求（最多 12000 字符）")
@@ -76,9 +121,11 @@ def generate_chapter(book_id, number, prompt):
             raise ValueError("此章节已存在，已停止生成")
         previous = c.execute("SELECT title,body FROM chapters WHERE book_id=? AND number=?",
                              (book_id, number - 1)).fetchone()
+        memory = memory_context(c, book_id, number)
     context = previous["title"] + "\n" + previous["body"][-8000:] if previous else "无"
     result = ask(f"""为《{book['title']}》创作第{number}章，题材：{book['genre']}
 大纲：{book['outline']}
+本章有效记忆（保持设定一致）：{memory}
 前章末尾：{context}
 写作要求：{prompt}
 衔接前章，第一行只写标题（不含章号），换行后写完整正文，不加解释。""")
@@ -100,10 +147,12 @@ def review_five(cid):
             raise ValueError("请先保存章节正文")
         prev = c.execute("SELECT body FROM chapters WHERE book_id=? AND number=?",
                          (row["book_id"], row["number"] - 1)).fetchone()
+        memory = memory_context(c, row["book_id"], row["number"])
     reports = []
     for i, focus in enumerate(ROUNDS, 1):
         heading = f"第{i}轮 · {focus}"
         prompt = f"""审稿{heading}。指出具体原文、问题和修改建议，无问题请说明。避免重复前轮意见。
+请结合第{row['number']}章有效记忆检查设定冲突：{memory}
 前章末尾：{prev['body'][-2000:] if prev else '无'}
 本章：{row['title']}
 {row['body']}
@@ -162,7 +211,7 @@ class App(BaseHTTPRequestHandler):
         if path == "/api/state":
             with db() as c:
                 return self.reply({k: [dict(x) for x in c.execute("SELECT * FROM " + k + " ORDER BY id DESC")]
-                    for k in ("books", "chapters", "metrics")})
+                    for k in ("books", "chapters", "metrics", "memories")})
         if path.startswith("/api/export/"):
             try:
                 book_id = int(path.rsplit("/", 1)[1])
@@ -211,6 +260,8 @@ class App(BaseHTTPRequestHandler):
                     if not title:
                         raise ValueError("请输入书名")
                     c.execute("INSERT INTO books(title,genre) VALUES(?,?)", (title, str(data.get("genre", ""))))
+                elif path == "/api/memory":
+                    save_memory(c, data)
                 elif path == "/api/outline":
                     outline = str(data["outline"])
                     if len(outline) > 12000:

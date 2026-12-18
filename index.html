@@ -8,6 +8,27 @@
 <button id="batch" onclick="batchWrite()">连续生成</button>
 <button id="stop" disabled onclick="stopping=true">本章完成后停止</button>
 <p id="progress" role="status"></p><span id="aiStatus" class="muted"></span><textarea id="output" placeholder="AI 结果，不自动写回正文"></textarea><button onclick="copyResult()">复制结果</button></section><section class="card"><h2>章节与发布队列</h2><div id="chapters"></div></section><section class="card"><h2>真实数据手动录入</h2><select id="metricBook"></select><input id="day" type="date"><input id="reads" type="number" min="0" placeholder="阅读量"><input id="followers" type="number" min="0" placeholder="新增追更"><input id="revenue" type="number" min="0" step="0.01" placeholder="收益"><button onclick="addMetric()">保存</button><div id="metrics"></div></section></main>
+<dialog id="memory">
+<h2 id="memoryName"></h2>
+<p class="muted">连续生成和五轮审稿会发送适用章号内的未归档记忆。伏笔的结束章为回收章。</p>
+<form id="memoryForm">
+<select id="kind" aria-label="记忆类别"><option>人物关系</option><option>世界观</option><option>时间线</option><option>伏笔</option></select>
+<div class="grid">
+<label>起始章<input id="first" type="number" min="1" value="1" required></label>
+<label>结束章（含）<input id="last" type="number" min="1" placeholder="留空表示持续有效"></label>
+</div>
+<textarea style="min-height:90px" id="note" maxlength="1000" required placeholder="例如：沈青与掌柜是同门，彼此用暗号相认。"></textarea>
+<button id="saveMemory">新增记忆</button>
+<button type="button" onclick="resetMemory()">清空输入</button>
+<button type="button" onclick="el('memory').close()">关闭</button>
+</form>
+<hr>
+<select id="filterMemory" onchange="listMemory()" aria-label="筛选记忆">
+<option>全部有效记录</option><option>人物关系</option><option>世界观</option><option>时间线</option><option>伏笔</option><option>已归档</option>
+</select>
+<input id="searchMemory" placeholder="搜索记忆内容" oninput="listMemory()">
+<div id="memoryList"></div>
+</dialog>
 <dialog id="plan">
 <h2 id="planName"></h2>
 <p>填写故事主线、人物设定和伏笔。连续生成时会将已保存的大纲发送给模型。</p>
@@ -25,12 +46,81 @@ async function api(path,data){const r=await fetch('/api/'+path,{method:'POST',he
 async function run(fn){try{await fn();await load()}catch(e){alert(e.message)}}
 async function load(){const r=await fetch('/api/state');state=await r.json();render()}
 function render(){const s=state;el('stats').textContent='作品：'+s.books.length+' · 章节：'+s.chapters.length+' · 待发布：'+s.chapters.filter(x=>x.status==='queued').length;
-el('books').innerHTML=s.books.map(b=>'<p><b>'+escapeHtml(b.title)+'</b> · '+escapeHtml(b.genre)+' · <a href="/api/export/'+b.id+'">导出 TXT</a> <button onclick="openPlan('+b.id+')">编辑大纲</button></p>').join('')||'暂无作品';
+el('books').innerHTML=s.books.map(b=>'<p><b>'+escapeHtml(b.title)+'</b> · '+escapeHtml(b.genre)+' · <a href="/api/export/'+b.id+'">导出 TXT</a> <button onclick="openPlan('+b.id+')">编辑大纲</button> <button onclick="openMemory('+b.id+')">记忆库</button></p>').join('')||'暂无作品';
 const options=s.books.map(b=>'<option value="'+b.id+'">'+escapeHtml(b.title)+'</option>').join('');
 for(const id of ['book','metricBook']){const prev=el(id).value;el(id).innerHTML=options;if(s.books.some(x=>String(x.id)===prev))el(id).value=prev}
 el('chapters').innerHTML=s.chapters.map(c=>'<div class="chapter"><b>'+escapeHtml(s.books.find(b=>b.id===c.book_id)?.title)+' · 第'+c.number+'章 '+escapeHtml(c.title)+'</b><p class="muted">状态：'+escapeHtml(c.status)+' · 汉字：'+(c.body.match(/[\u4e00-\u9fff]/g)||[]).length+'</p><p>'+escapeHtml(c.review)+'</p><button onclick="editChapter('+c.id+')">编辑</button><button onclick="showHistory('+c.id+')">历史版本 ('+(c.revision-1)+')</button><button onclick="review('+c.id+')">规则预检</button><button onclick="five('+c.id+',this)">AI 五轮审稿</button>'+(c.ai_review?'<details><summary>查看五轮报告</summary><div style="white-space:pre-wrap">'+escapeHtml(c.ai_review)+'</div></details>':'')+'<button onclick="mark('+c.id+',\'queued\')">加入队列</button><button onclick="mark('+c.id+',\'uploaded\')">确认已上传</button><button onclick="mark('+c.id+',\'published\')">确认已发布</button></div>').join('')||'暂无章节';
 el('metrics').innerHTML=s.metrics.slice(0,15).map(x=>'<p>'+escapeHtml(x.day)+' · 阅读 '+x.reads+' · 追更 '+x.followers+' · 收益 ¥'+x.revenue+'</p>').join('')||'暂无真实数据'}
 function createBook(){run(()=>api('books',{title:el('title').value,genre:el('genre').value}))}
+let memoryBook, currentMemory
+function openMemory(id){
+  memoryBook=id
+  el('memoryName').textContent=state.books.find(b=>b.id===id).title+' · 记忆库'
+  el('filterMemory').selectedIndex=0
+  el('searchMemory').value=''
+  resetMemory()
+  listMemory()
+  el('memory').showModal()
+}
+function resetMemory(){
+  currentMemory=null
+  el('memoryForm').reset()
+  el('saveMemory').textContent='新增记忆'
+}
+function listMemory(){
+  const filter=el('filterMemory').value
+  const items=state.memories.filter(m=>m.book_id===memoryBook &&
+    Boolean(m.archived)===(filter==='已归档') &&
+    (filter==='全部有效记录'||filter==='已归档'||filter===m.kind) &&
+    m.note.includes(el('searchMemory').value.trim())).sort((a,b)=>a.start-b.start)
+  const list=el('memoryList')
+  list.textContent=items.length?'':'暂无匹配记录'
+  for(const m of items){
+    const card=document.createElement('div')
+    card.className='chapter'
+    const range=m.kind==='伏笔'?(m.end?'第'+m.end+'章回收':'待回收'):(m.end?'至第'+m.end+'章':'持续有效')
+    card.textContent=m.kind+' · 第'+m.start+'章起 · '+range
+    const note=document.createElement('pre')
+    note.textContent=m.note
+    const edit=document.createElement('button')
+    edit.textContent='修改'
+    edit.onclick=()=>{
+      currentMemory=m
+      el('kind').value=m.kind
+      el('first').value=m.start
+      el('last').value=m.end??''
+      el('note').value=m.note
+      el('saveMemory').textContent='保存修改'
+      el('memory').scrollTop=0
+    }
+    const archive=document.createElement('button')
+    archive.textContent=m.archived?'恢复记忆':'归档'
+    archive.onclick=()=>writeMemory({...m,archived:!m.archived},archive,currentMemory?.id===m.id)
+    card.append(note,edit,archive)
+    list.append(card)
+  }
+}
+async function writeMemory(data,button,clear){
+  button.disabled=true
+  try{
+    await api('memory',data)
+    if(clear&&memoryBook===data.book_id){
+      resetMemory()
+      el('filterMemory').value=data.archived?'已归档':'全部有效记录'
+      el('searchMemory').value=''
+    }
+  }catch(e){alert(e.message)}
+  finally{button.disabled=false}
+  await load()
+  listMemory()
+}
+el('memoryForm').onsubmit=event=>{
+  event.preventDefault()
+  writeMemory({...currentMemory,book_id:memoryBook,kind:el('kind').value,
+    note:el('note').value,start:Number(el('first').value),
+    end:el('last').value?Number(el('last').value):null,
+    archived:Boolean(currentMemory?.archived)},el('saveMemory'),true)
+}
 let planBook, historyChapter, versions, editing
 function openPlan(id){
   planBook=state.books.find(b=>b.id===id)
@@ -111,7 +201,7 @@ async function batchWrite(){
   const amount=Number(el('amount').value), prompt=el('prompt').value
   if(!book_id||!Number.isSafeInteger(start)||start<1||!Number.isInteger(amount)||amount<1||amount>10)
     return alert('请选择作品、填写正整数起始章号和 1–10 章的生成数量')
-  if(!confirm('将发送作品设定、前章末尾及写作要求给 AI，最多调用 '+amount+' 次。遇到已有章节停止。继续？'))return
+  if(!confirm('将发送作品设定、有效记忆、前章末尾及写作要求给 AI，最多调用 '+amount+' 次。遇到已有章节停止。继续？'))return
   stopping=false
   el('batch').disabled=true
   el('stop').disabled=false
@@ -129,7 +219,7 @@ async function batchWrite(){
   finally{el('batch').disabled=false;el('stop').disabled=true}
 }
 async function five(id,button){
-  if(!confirm('将发送已保存的正文和前章末尾给 AI，调用五次。成功后更新审稿报告，继续？'))return
+  if(!confirm('将发送已保存的正文、有效记忆和前章末尾给 AI，调用五次。成功后更新审稿报告，继续？'))return
   button.disabled=true
   button.textContent='审稿中…'
   try{await api('review-five',{id});await load()}
