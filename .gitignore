@@ -3,3 +3,6 @@ ai_config.bat
 __pycache__/
 *.pyc
 .env
+
+
+backups/
