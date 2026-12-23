@@ -85,7 +85,7 @@ button{min-height:44px;margin:3px;padding:8px}
 <section class="card" id="queue"><h2>章节与发布队列</h2><div class="grid">
 <select id="findBook" aria-label="按作品筛选章节" onchange="renderChapters()"></select>
 <input id="findChapter" type="search" placeholder="输入章号或标题" oninput="renderChapters()"></div>
-<div id="chapters"></div></section><section class="card" id="analytics"><h2>真实数据手动录入</h2><select id="metricBook" onchange="renderMetrics()"></select><input id="day" type="date"><input id="reads" type="number" min="0" placeholder="阅读量"><input id="followers" type="number" min="0" placeholder="新增追更"><input id="revenue" type="number" min="0" step="0.01" placeholder="收益"><button onclick="addMetric()">保存</button><h2>作品运营分析</h2>
+<div id="chapterPager" aria-label="章节分页"></div><div id="chapters"></div></section><section class="card" id="analytics"><h2>真实数据手动录入</h2><select id="metricBook" onchange="renderMetrics()"></select><input id="day" type="date"><input id="reads" type="number" min="0" placeholder="阅读量"><input id="followers" type="number" min="0" placeholder="新增追更"><input id="revenue" type="number" min="0" step="0.01" placeholder="收益"><button onclick="addMetric()">保存</button><h2>作品运营分析</h2>
 <p class="muted">录入每日增量。同日多条只计最后一次，未录入的日期不补零。横条表示每日阅读量。</p>
 <select id="period" aria-label="统计区间" onchange="renderMetrics()"><option value="7">截至最近记录的 7 天</option><option value="30">截至最近记录的 30 天</option><option value="0">全部记录</option></select>
 <div id="metrics"></div></section></main>
@@ -203,11 +203,23 @@ renderChapters()
 renderMetrics()
 renderCalendar()
 }
+const chaptersPerPage=25
+let chapterPage=0, chapterFilter=''
 function renderChapters(){
 const s=state, book=Number(el('findBook').value), query=el('findChapter').value.trim()
 const results=s.chapters.filter(c=>(!book||c.book_id===book)&&
   (/^[0-9]+$/.test(query)?c.number===Number(query):c.title.includes(query)))
-el('chapters').innerHTML=results.map(c=>'<div class="chapter"><b>'+escapeHtml(s.books.find(b=>b.id===c.book_id)?.title)+' · 第'+c.number+'章 '+escapeHtml(c.title)+'</b><p class="muted">状态：'+escapeHtml(c.status)+' · 汉字：'+(c.body.match(/[\u4e00-\u9fff]/g)||[]).length+'</p><p>'+escapeHtml(c.review)+'</p><button onclick="editChapter('+c.id+')">编辑</button><button onclick="showHistory('+c.id+')">历史版本 ('+(c.revision-1)+')</button><button onclick="review('+c.id+')">规则预检</button><button onclick="compareStyle('+c.id+')">文风统计</button><button onclick="five('+c.id+',this)">AI 五轮审稿</button><button onclick="propose('+c.id+',false)">提取记忆</button>'+(c.ai_review?'<button onclick="propose('+c.id+',true)">生成修订稿</button>':'')+(c.ai_review?'<details><summary>查看五轮报告</summary><div style="white-space:pre-wrap">'+escapeHtml(c.ai_review)+'</div></details>':'')+'<button onclick="mark('+c.id+',\'queued\')">加入队列</button><button onclick="mark('+c.id+',\'uploaded\')">确认已上传</button><button onclick="mark('+c.id+',\'published\')">确认已发布</button></div>').join('')||'暂无章节';
+const filter=JSON.stringify([book,query])
+if(filter!==chapterFilter)chapterPage=0
+chapterFilter=filter
+const pages=Math.max(1,Math.ceil(results.length/chaptersPerPage))
+chapterPage=Math.min(chapterPage,pages-1)
+const pager=el('chapterPager')
+pager.textContent=results.length?'共 '+results.length+' 章 · 第 '+(chapterPage+1)+' / '+pages+' 页':''
+if(chapterPage>0)pager.append(uiButton('上一页',()=>{chapterPage--;renderChapters()}))
+if(chapterPage+1<pages)pager.append(uiButton('下一页',()=>{chapterPage++;renderChapters()}))
+const start=chapterPage*chaptersPerPage
+el('chapters').innerHTML=results.slice(start,start+chaptersPerPage).map(c=>'<div class="chapter"><b>'+escapeHtml(s.books.find(b=>b.id===c.book_id)?.title)+' · 第'+c.number+'章 '+escapeHtml(c.title)+'</b><p class="muted">状态：'+escapeHtml(c.status)+' · 汉字：'+(c.body.match(/[\u4e00-\u9fff]/g)||[]).length+'</p><p>'+escapeHtml(c.review)+'</p><button onclick="editChapter('+c.id+')">编辑</button><button onclick="showHistory('+c.id+')">历史版本 ('+(c.revision-1)+')</button><button onclick="review('+c.id+')">规则预检</button><button onclick="compareStyle('+c.id+')">文风统计</button><button onclick="five('+c.id+',this)">AI 五轮审稿</button><button onclick="propose('+c.id+',false)">提取记忆</button>'+(c.ai_review?'<button onclick="propose('+c.id+',true)">生成修订稿</button>':'')+(c.ai_review?'<details><summary>查看五轮报告</summary><div style="white-space:pre-wrap">'+escapeHtml(c.ai_review)+'</div></details>':'')+'<button onclick="mark('+c.id+',\'queued\')">加入队列</button><button onclick="mark('+c.id+',\'uploaded\')">确认已上传</button><button onclick="mark('+c.id+',\'published\')">确认已发布</button></div>').join('')||'暂无章节';
 }
 let auditRows=[],auditIndex=0,auditFacts='',auditing=false,auditStop=false
 function openAudit(book){
@@ -976,7 +988,7 @@ function draftHint(){
 }
 function autosave(){
   const key=draftKey(), title=el('chapterTitle').value, body=el('body').value
-  if(!key||(!title&&!body))return draftHint()
+  if(!key)return draftHint()
   try{
     localStorage.setItem(key,JSON.stringify({title,body,editing}))
     el('draftStatus').textContent='已自动保存到此浏览器 · '+new Date().toLocaleTimeString()
